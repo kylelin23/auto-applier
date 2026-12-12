@@ -137,3 +137,24 @@ def test_jarvis_modes_round_trip_and_mark_settings_dirty(app):
         assert validate_settings(merge_settings(DEFAULT_SETTINGS, emitted[-1]))["jarvis_mode"] == mode
     view.jarvis_mode.setCurrentIndex(0)
     assert view.dirty
+
+
+def test_saving_settings_never_puts_back_an_old_resume_choice():
+    """The Resume bank can switch to sending bank resumes while Settings still shows the old
+    choice; Save there must leave the saved choice alone (it saves the moment it is picked)."""
+    from PySide6.QtWidgets import QApplication
+    from jobhub.desktop.ui import SettingsView
+
+    app = QApplication.instance() or QApplication([])
+    view = SettingsView()
+    emitted, picked = [], []
+    view.save_requested.connect(emitted.append)
+    view.resume_strategy_changed.connect(picked.append)
+    view.set_settings({"resume_strategy": "tailored"})
+    view._save()
+    assert "resume_strategy" not in emitted[-1]
+    view.strategy.setCurrentIndex(view.strategy.findData("library"))
+    view.strategy.activated.emit(view.strategy.currentIndex())
+    assert picked == ["library"]   # picking a choice still saves it at once
+    view.close()
+    view.deleteLater()

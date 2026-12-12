@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 from ..delegates import TwoLineDelegate
 from ..editors import BulletEditor, TagEditor
 from ..widgets import ElidedLabel, EmptyState, FormGroup, GlassPanel, SegmentedControl, ToggleSwitch, button, label
-from ...tailor import RESUME_CATEGORIES, category_label, resume_file_category
+from ...tailor import RESUME_CATEGORIES, category_label, resume_file_category, resume_file_level
 
 CATEGORIES = tuple(item for item in RESUME_CATEGORIES if item[0] != "general")
 
@@ -397,6 +397,7 @@ class ResumeFiles(QWidget):
     strategy_changed = Signal(str)
     add_requested = Signal(str, str)
     category_changed = Signal(int, str)
+    level_changed = Signal(int, str)
     default_requested = Signal(int)
     remove_requested = Signal(int)
     open_requested = Signal(str)
@@ -439,8 +440,9 @@ class ResumeFiles(QWidget):
         self.rows.setSpacing(0)
         column.addWidget(self.panel)
         self.empty = label("No resumes in your Resume bank yet. Add a PDF for each kind of role you apply to, for example one for "
-                           "software engineering and one for data science. Starployment picks the matching file "
-                           "for each job when “Resume bank” is selected.", "rowNote")
+                           "software engineering and one for data science, or one for internships and one for new grad "
+                           "roles. Starployment picks the matching file for each job when “Resume bank” is selected.",
+                           "rowNote")
         column.addWidget(self.empty)
         column.addStretch(1)
         self._describe()
@@ -460,7 +462,8 @@ class ResumeFiles(QWidget):
             self.strategy.setCurrentIndex(index)
 
     def set_files(self, files: list[dict]) -> None:
-        signature = tuple((f.get("id"), f.get("category"), f.get("is_default"), f.get("label"), f.get("enabled", 1), f.get("is_main", False)) for f in files)
+        signature = tuple((f.get("id"), f.get("category"), f.get("role_level"), f.get("is_default"), f.get("label"),
+                           f.get("enabled", 1), f.get("is_main", False)) for f in files)
         if signature == self._signature:
             return
         self._signature = signature
@@ -482,8 +485,14 @@ class ResumeFiles(QWidget):
             else:
                 subtitle = "Default fallback" if record.get("is_default") else "Used for matching roles"
             text.addWidget(ElidedLabel(subtitle, "rowSecondary"))
-            line.addLayout(text, 1)
+            names = QWidget()
+            names.setLayout(text)
+            names.setMinimumWidth(130)
+            line.addWidget(names)
             category = QComboBox()
+            # Both menus may narrow (eliding their text) so a row fits the smallest window.
+            category.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            category.setMinimumContentsLength(9)
             detected = resume_file_category({**record, "category": "auto"})
             for key, title in CATEGORIES:
                 if key == "auto" and detected != "general":
@@ -494,7 +503,23 @@ class ResumeFiles(QWidget):
             category.setToolTip("Automatic detects the role from the resume name and PDF text. Choose a role to override it.")
             category.activated.connect(lambda _i, c=category, fid=record["id"]: self.category_changed.emit(int(fid), str(c.currentData())))
             category.setAccessibleName("Role type")
+            _fit_menu(category)
             line.addWidget(category)
+            level = QComboBox()
+            level.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            level.setMinimumContentsLength(10)
+            detected_level = resume_file_level({**record, "role_level": "auto"})
+            for key, title in LEVELS:
+                if key == "auto":
+                    title = f"Auto · {dict(LEVELS)[detected_level]}"
+                level.addItem(title, key)
+            level.setCurrentIndex(max(0, level.findData(str(record.get("role_level") or "auto"))))
+            level.setToolTip("Internship postings get a resume marked Internships; other roles get the rest. "
+                             "Automatic treats a resume named for internships as one.")
+            level.activated.connect(lambda _i, c=level, fid=record["id"]: self.level_changed.emit(int(fid), str(c.currentData())))
+            level.setAccessibleName("Use for")
+            _fit_menu(level)
+            line.addWidget(level)
             consider_toggle = ToggleSwitch()
             consider_toggle.setChecked(bool(record.get("enabled", 1)))
             consider_toggle.setToolTip("Consider this resume during job matching in Resume Bank")
@@ -538,6 +563,20 @@ class ResumeFiles(QWidget):
         paths, _ = QFileDialog.getOpenFileNames(self, "Add resume PDFs", str(Path.home()), "PDF files (*.pdf)")
         for path in paths:
             self.add_requested.emit(path, "auto")
+
+
+def _fit_menu(menu: QComboBox) -> None:
+    """Grow a row's menu to its full text when there is room, and elide it when there is not."""
+    from PySide6.QtWidgets import QSizePolicy
+
+    metrics = menu.fontMetrics()
+    widest = max((metrics.horizontalAdvance(menu.itemText(i)) for i in range(menu.count())), default=0)
+    # The stylesheet's larger font, padding, and arrow are applied after this runs.
+    menu.setMaximumWidth(int(widest * 1.25) + 72)
+    menu.setSizePolicy(QSizePolicy.Policy.Expanding, menu.sizePolicy().verticalPolicy())
+
+
+LEVELS = (("auto", "Automatic"), ("any", "Any role"), ("intern", "Internships"), ("full_time", "New grad"))
 
 
 def guess_category(name: str) -> str:

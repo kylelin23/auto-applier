@@ -119,3 +119,43 @@ def test_an_unreachable_mail_server_postpones_the_inbox_check_once(controller, m
 
     controller._assist_failed("mail_sync", False, "The mail server rejected the sign-in")
     assert controller.window.sidebar.console.last_tone == "error"
+
+
+def test_an_internship_resume_turns_on_the_resume_bank(controller, tmp_path, monkeypatch):
+    from jobhub import config, db
+    from tests.conftest import write_pdf
+
+    monkeypatch.setattr(config, "RESUME_LIBRARY", tmp_path / "resumes" / "library")
+    new_grad = write_pdf(tmp_path / "Ada_Example_resume.pdf", ["React TypeScript Node"])
+    second = write_pdf(tmp_path / "Ada_Example_resume_2.pdf", ["React TypeScript Node"])
+    assert db.get_settings()["resume_strategy"] == "tailored"
+    controller.add_resume_file(str(new_grad), "auto")
+    controller.add_resume_file(str(second), "auto")
+    assert db.get_settings()["resume_strategy"] == "tailored"   # nothing is marked for internships yet
+
+    files = {f["label"]: f for f in db.list_resume_files()}
+    controller._resume_file_update(int(files["Ada Example resume 2"]["id"]), level="intern")
+    assert db.get_settings()["resume_strategy"] == "library"
+
+    # Choosing another Send option afterwards sticks through unrelated edits.
+    controller.set_resume_strategy("tailored")
+    controller._resume_file_update(int(files["Ada Example resume"]["id"]), label="New grad")
+    assert db.get_settings()["resume_strategy"] == "tailored"
+
+    rows = controller.window.profile.files
+    rows.set_files(db.list_resume_files())
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QComboBox
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)   # rows from earlier refreshes
+    levels = [box for box in rows.panel.findChildren(QComboBox) if box.accessibleName() == "Use for"]
+    assert sorted(box.currentData() for box in levels) == ["auto", "intern"]
+
+
+def test_an_internship_file_name_is_enough(controller, tmp_path, monkeypatch):
+    from jobhub import config, db
+    from tests.conftest import write_pdf
+
+    monkeypatch.setattr(config, "RESUME_LIBRARY", tmp_path / "resumes" / "library")
+    controller.add_resume_file(str(write_pdf(tmp_path / "resume.pdf", ["Python"])), "auto")
+    controller.add_resume_file(str(write_pdf(tmp_path / "resume_internship.pdf", ["Python"])), "auto")
+    assert db.get_settings()["resume_strategy"] == "library"

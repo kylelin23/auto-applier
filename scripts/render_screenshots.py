@@ -106,6 +106,7 @@ def seed(db, config) -> None:
     db.add_resume_file(str(config.RESUME_LIBRARY / "Alex_Rivera_Software.pdf"), "SWE", "auto")
     data_resume_id = db.add_resume_file(str(config.RESUME_LIBRARY / "Alex_Rivera_Data.pdf"), "Data Science", "auto")
     db.add_resume_file(str(config.RESUME_LIBRARY / "Alex_Rivera_Financial.pdf"), "Financial Analyst", "auto")
+    db.add_resume_file(str(config.RESUME_LIBRARY / "Alex_Rivera_Internship.pdf"), "Internship", "auto")
     db.update_resume_file(data_resume_id, enabled=False)
     db.set_settings({
         "setup_complete": True, "auto_apply": True, "dry_run": False, "appearance": "System",

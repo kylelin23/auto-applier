@@ -631,8 +631,94 @@ def resume_file_category(record: dict) -> str:
     return heading if heading != "general" else _classify_role_text("", text)
 
 
-def choose_resume_file(job: Job, files: list[dict], fallback: str = "") -> tuple[str, str]:
-    """Pick the most relevant uploaded resume file for ``job`` from the resume bank."""
+_INTERNSHIP_RE = re.compile(r"\bintern(?:ship)?s?\b|\bco[- ]?op\b", re.I)
+
+
+def is_internship(job: Job) -> bool:
+    """Whether a posting's title names an internship or co-op."""
+    return bool(_INTERNSHIP_RE.search((job.title or "").replace("_", " ")))
+
+
+_MONTH_NUMBERS = {name: number for number, name in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1)}
+# A season names a graduation month: spring term ends by May, summer by August, fall and winter in December.
+_SEASON_MONTHS = {"spring": 5, "summer": 8, "fall": 12, "autumn": 12, "winter": 12}
+_DATE_RE = re.compile(r"\b(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?|"
+                      r"(spring|summer|fall|autumn|winter))?[\s,']*(20\d\d)\b", re.I)
+# Words that state when an applicant graduates; dates after them form the posting's window.
+_GRADUATION_RE = re.compile(r"graduating|graduation|class of|"
+                            r"graduate\s+(?:between|by|in|from|no later|before|after|during|date)|"
+                            r"expected to (?:complete|finish|graduate)|degree completion", re.I)
+
+
+def _mentioned_dates(text: str) -> list[tuple[int, int]]:
+    """(year, month) for each date in ``text``; a bare year counts from January."""
+    found = []
+    for month, season, year in _DATE_RE.findall(text):
+        number = _MONTH_NUMBERS.get(month[:3].lower()) if month else _SEASON_MONTHS.get(season.lower(), 1)
+        found.append((int(year), number or 1))
+    return found
+
+
+def graduation_date(profile: Profile | None) -> tuple[int, int] | None:
+    """The candidate's graduation (year, month) from their highest education entry."""
+    from .answers import _edu
+
+    entry = _edu(profile) if profile else None
+    dates = _mentioned_dates(entry.end or "") if entry else []
+    if not dates:
+        return None
+    year, month = dates[-1]
+    # "2027" alone says nothing about the month; read it as the year's end so no window is judged later by mistake.
+    return (year, month if re.search(r"[a-z]", entry.end, re.I) else 12)
+
+
+def graduates_after(job: Job, graduation: tuple[int, int] | None) -> bool:
+    """Whether the posting asks for a graduation window that starts after ``graduation``.
+
+    Only dates that follow graduation wording in the same sentence count, so a company's
+    founding year or an internship's start date never does.
+    """
+    if not graduation:
+        return False
+    windows = []
+    for sentence in re.split(r"[.!?;\n•]+", job.description or ""):
+        for mention in _GRADUATION_RE.finditer(sentence):
+            dates = _mentioned_dates(sentence[mention.end():mention.end() + 120])
+            if dates:
+                windows.append(min(dates))
+    return bool(windows) and min(windows) > graduation
+
+
+def _names_internship(record: dict) -> bool:
+    """Whether a bank resume's label or file name says it is for internships."""
+    names = (str(record.get("label") or ""), Path(str(record.get("path") or "")).stem)
+    return any(_INTERNSHIP_RE.search(name.replace("_", " ").replace("-", " ")) for name in names)
+
+
+def resume_file_level(record: dict) -> str:
+    """Which postings a bank resume is for: ``intern``, ``full_time``, or ``any``.
+
+    The candidate's own choice wins; otherwise a name such as "Internship resume" or
+    intern.pdf marks an internship resume, and every other file is for any role.
+    """
+    level = str(record.get("role_level") or "auto")
+    if level in {"intern", "full_time", "any"}:
+        return level
+    return "intern" if _names_internship(record) else "any"
+
+
+# How well each resume level fits an internship posting and a full-time one.
+_LEVEL_FIT = {True: {"intern": 2, "any": 1, "full_time": 0}, False: {"full_time": 2, "any": 1, "intern": 0}}
+
+
+def choose_resume_file(job: Job, files: list[dict], fallback: str = "",
+                       graduation: tuple[int, int] | None = None) -> tuple[str, str]:
+    """Pick the most relevant uploaded resume file for ``job`` from the resume bank.
+
+    Internship postings, and postings whose graduation window starts after the candidate's
+    ``graduation``, get a resume marked for internships.
+    """
     usable = [f for f in files if f.get("enabled", 1) and not f.get("removed", 0) and Path(str(f.get("path") or "")).is_file()]
     if not usable:
         if any(db._same_path(str(f.get("path") or ""), fallback) for f in files):
@@ -644,6 +730,12 @@ def choose_resume_file(job: Job, files: list[dict], fallback: str = "") -> tuple
     weights = _job_weights(job)
     category = classify_role(job)
     title_tokens = set(_words(job.title or ""))
+    # Internship postings get the resume marked for internships, and other roles the rest,
+    # once the bank marks any resume for one or the other.
+    levels = {id(record): resume_file_level(record) for record in usable}
+    sort_by_level = any(level != "any" for level in levels.values())
+    later_graduation = sort_by_level and not is_internship(job) and graduates_after(job, graduation)
+    fit = _LEVEL_FIT[is_internship(job) or later_graduation]
 
     best_record = None
     best_score = (-1, -1.0, -1)
@@ -654,21 +746,24 @@ def choose_resume_file(job: Job, files: list[dict], fallback: str = "") -> tuple
         text_score = _score_text(text, weights) if text else 0.0
 
         role_match = int(category != "general" and resume_file_category(record) == category)
+        level_match = fit[levels[id(record)]] if sort_by_level else 0
 
         label_tokens = set(_words(str(record.get("label") or "")))
         label_bonus = 1.5 * len(label_tokens & title_tokens)
         relevance = text_score + label_bonus
-        total_score = (role_match, relevance, int(bool(record.get("is_default"))))
+        total_score = (role_match, level_match, relevance, int(bool(record.get("is_default"))))
 
         if total_score > best_score:
             best_score = total_score
-            best_relevance = role_match + relevance
+            best_relevance = role_match + int(level_match == 2) + relevance
             best_record = record
 
     best = best_record or usable[0]
     if best_relevance > 0.0:
         job_title = job.title or "role"
         note = f"{best.get('label') or 'Resume'} · matched {job_title} from resume bank"
+        if later_graduation and levels[id(best)] == "intern":
+            note += " · its graduation window starts after yours"
     else:
         note = f"{best.get('label') or 'Resume'} · default resume"
 
@@ -690,7 +785,8 @@ def resume_choice(profile: Profile, job: Job, settings: dict, out_dir: Path | No
     """Return ``(path, description)`` for the resume to upload for this job."""
     strategy = settings.get("resume_strategy", "tailored")
     if strategy in ("library", "bank"):
-        path, note = choose_resume_file(job, db.list_resume_files(include_removed=True), profile.resume_path)
+        path, note = choose_resume_file(job, db.list_resume_files(include_removed=True), profile.resume_path,
+                                        graduation_date(profile))
         return path, note
     rich = len(profile.projects) + len(profile.experience) >= 2 and profile.education
     if strategy == "tailored" and rich:

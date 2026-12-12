@@ -157,6 +157,7 @@ class DesktopController(QObject):
         files = window.profile.files
         files.add_requested.connect(self.add_resume_file)
         files.category_changed.connect(lambda fid, cat: self._resume_file_update(fid, category=cat))
+        files.level_changed.connect(lambda fid, level: self._resume_file_update(fid, level=level))
         files.rename_requested.connect(lambda fid, name: self._resume_file_update(fid, label=name))
         files.default_requested.connect(lambda fid: self._resume_file_update(fid, is_default=True))
         files.enabled_changed.connect(lambda fid, en: self._resume_file_update(fid, enabled=int(en)))
@@ -1537,7 +1538,8 @@ class DesktopController(QObject):
                 shutil.copy2(source, target)
             config.secure_file(target)
             db.add_resume_file(str(target), source.stem.replace("_", " ").replace("-", " "), category)
-            self._status(f"Added {source.name}", tone="success")
+            if not self._use_bank_for_internships():
+                self._status(f"Added {source.name}", tone="success")
         except Exception as exc:  # noqa: BLE001
             self._status(f"Could not add the resume: {exc}", tone="error")
         self.refresh(include_account=True)
@@ -1545,9 +1547,30 @@ class DesktopController(QObject):
     def _resume_file_update(self, file_id: int, **changes) -> None:
         try:
             db.update_resume_file(file_id, **changes)
+            if "level" in changes:
+                self._use_bank_for_internships()
         except ValueError as exc:
             self._status(str(exc), tone="warning")
         self.refresh(include_account=True)
+
+    def _use_bank_for_internships(self) -> bool:
+        """Send from the resume bank once it holds an internship resume and another one.
+
+        Runs only after the candidate adds a resume or says what one is for, so choosing
+        another "Send" option afterwards sticks. Returns whether it switched.
+        """
+        from ..tailor import resume_file_level
+
+        if db.get_settings().get("resume_strategy") in ("library", "bank"):
+            return False
+        files = [f for f in db.list_resume_files() if f.get("enabled", 1)]
+        levels = [resume_file_level(f) for f in files]
+        if "intern" not in levels or all(level == "intern" for level in levels):
+            return False
+        db.set_settings({"resume_strategy": "library"})
+        self._status("Resume bank on: internships get your internship resume, other roles get your other resume",
+                     tone="success")
+        return True
 
     def set_main_resume_from_bank(self, file_id: int) -> None:
         try:

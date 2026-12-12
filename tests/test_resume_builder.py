@@ -388,3 +388,75 @@ def test_removed_main_resume_stays_out_of_bank_and_disabled_main_is_not_fallback
     assert path.is_file()
     assert db.get_profile().resume_path == str(path)
     assert resume_choice(db.get_profile(), job, {"resume_strategy": "library"})[0] == ""
+
+
+def test_bank_sends_the_internship_resume_to_internships(store, make_pdf):
+    from jobhub.tailor import is_internship
+
+    full_time = make_pdf(store / "new_grad.pdf", ["React TypeScript Node Postgres AWS"])
+    intern = make_pdf(store / "resume_intern.pdf", ["React TypeScript Node Postgres AWS"])
+    files = [{"path": str(full_time), "label": "New grad", "category": "software", "is_default": 1},
+             {"path": str(intern), "label": "", "category": "software", "is_default": 0}]
+    internship = Job(source="x", company="A", title="Software Engineer Intern, Summer 2027", url="https://e.test/i1")
+    co_op = Job(source="x", company="A", title="Software Co-op", url="https://e.test/i2")
+    new_grad = Job(source="x", company="A", title="Software Engineer, New Grad", url="https://e.test/i3")
+    internal = Job(source="x", company="A", title="Internal Tools Engineer", url="https://e.test/i4")
+    assert is_internship(internship) and is_internship(co_op)
+    assert not is_internship(new_grad) and not is_internship(internal)
+    assert choose_resume_file(internship, files)[0] == str(intern)
+    assert choose_resume_file(co_op, files)[0] == str(intern)
+    assert choose_resume_file(new_grad, files)[0] == str(full_time)
+    assert choose_resume_file(internal, files)[0] == str(full_time)
+    # Without a resume named for internships, nothing changes.
+    files[1]["path"] = str(make_pdf(store / "second.pdf", ["React TypeScript Node Postgres AWS"]))
+    assert choose_resume_file(internship, files)[0] == str(full_time)
+
+
+def test_saved_resume_levels_override_the_name(store, make_pdf):
+    from jobhub.tailor import resume_file_level
+
+    one = make_pdf(store / "kyle_a.pdf", ["React TypeScript"])
+    two = make_pdf(store / "kyle_b.pdf", ["React TypeScript"])
+    files = [{"path": str(one), "label": "Resume A", "is_default": 1, "role_level": "full_time"},
+             {"path": str(two), "label": "Resume B", "is_default": 0, "role_level": "intern"}]
+    intern = Job(source="x", company="A", title="Software Engineering Internship", url="https://e.test/l1")
+    new_grad = Job(source="x", company="A", title="Software Engineer I", url="https://e.test/l2")
+    assert choose_resume_file(intern, files)[0] == str(two)
+    assert choose_resume_file(new_grad, files)[0] == str(one)
+    assert resume_file_level({"label": "Intern resume", "role_level": "any"}) == "any"
+    assert resume_file_level({"label": "Intern resume"}) == "intern"
+    assert resume_file_level({"label": "Resume", "role_level": "auto"}) == "any"
+
+
+def test_a_later_graduation_window_gets_the_internship_resume(store, make_pdf):
+    from jobhub.tailor import graduates_after, graduation_date
+
+    june_2027 = graduation_date(Profile(education=[Education(school="Example University", degree="B.S. Computer Science",
+                                                             end="June 2027")]))
+    assert june_2027 == (2027, 6)
+    assert graduation_date(Profile()) is None
+
+    def posting(description: str, title: str = "Software Engineer") -> Job:
+        return Job(source="x", company="A", title=title, url=f"https://e.test/{abs(hash(description))}",
+                   description=description)
+
+    later = posting("Founded in 2015. Candidates must be graduating between December 2027 and June 2028.")
+    season = posting("Open to students with an expected graduation date of Fall 2027.")
+    bare_year = posting("You are a member of the Class of 2028")
+    fits = posting("Graduating between December 2026 and June 2027. Start date: August 2027.")
+    recent = posting("You graduated from an accredited program in 2025 or 2026")
+    unrelated = posting("Our team has shipped since 2019 and will grow in 2028.")
+    for job in (later, season, bare_year):
+        assert graduates_after(job, june_2027), job.description
+    for job in (fits, recent, unrelated):
+        assert not graduates_after(job, june_2027), job.description
+    assert not graduates_after(later, None)
+
+    full_time = make_pdf(store / "grad_window_new_grad.pdf", ["React TypeScript"])
+    intern = make_pdf(store / "grad_window_intern.pdf", ["React TypeScript"])
+    files = [{"path": str(full_time), "label": "New grad", "is_default": 1, "role_level": "full_time"},
+             {"path": str(intern), "label": "Internship", "is_default": 0, "role_level": "intern"}]
+    path, note = choose_resume_file(later, files, graduation=june_2027)
+    assert path == str(intern) and "graduation window starts after yours" in note
+    assert choose_resume_file(fits, files, graduation=june_2027)[0] == str(full_time)
+    assert choose_resume_file(later, files)[0] == str(full_time)   # no graduation date on file

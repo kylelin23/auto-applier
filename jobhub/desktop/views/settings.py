@@ -435,7 +435,9 @@ class SettingsView(QWidget):
             "keychain_protection": self.keychain_protection.isChecked(),
             "workday": {"create_accounts": self.workday_accounts.isChecked(), "send": self.workday_send.isChecked(),
                         "check_portal": self.workday_portal.isChecked()},
-            "resume_strategy": self.strategy.currentData(),
+            # resume_strategy is saved the moment it is picked (resume_strategy_changed); saving
+            # it here again would put back a choice this page loaded before the Resume bank
+            # changed it.
             "resume_builder": {"one_page": True, "max_skills": self.max_skills.value(),
                                **luna.pop("resume_builder")},
             **luna,

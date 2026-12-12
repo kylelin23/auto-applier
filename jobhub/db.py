@@ -77,7 +77,8 @@ CREATE TABLE IF NOT EXISTS sheet_sync (
 );
 CREATE TABLE IF NOT EXISTS resume_files (
   id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE, label TEXT, category TEXT DEFAULT 'general',
-  is_default INTEGER DEFAULT 0, added_at TEXT, enabled INTEGER DEFAULT 1, removed INTEGER DEFAULT 0
+  is_default INTEGER DEFAULT 0, added_at TEXT, enabled INTEGER DEFAULT 1, removed INTEGER DEFAULT 0,
+  role_level TEXT DEFAULT 'auto'
 );
 -- Bumped by every change to jobs, so the desktop can skip re-reading an unchanged library.
 CREATE TABLE IF NOT EXISTS jobs_version (id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER);
@@ -207,7 +208,9 @@ def init() -> None:
                               # hidden: removed from the Applications list; history and the Tracker keep it.
                               "hidden": "INTEGER DEFAULT 0"},
             "runs": {"worker_pid": "INTEGER"},
-            "resume_files": {"enabled": "INTEGER DEFAULT 1", "removed": "INTEGER DEFAULT 0"},
+            # role_level: which postings a bank resume is for (auto, any, intern, full_time).
+            "resume_files": {"enabled": "INTEGER DEFAULT 1", "removed": "INTEGER DEFAULT 0",
+                             "role_level": "TEXT DEFAULT 'auto'"},
             # message_id: the email's Message-ID header, so the candidate can open that email.
             "mail_events": {"message_id": "TEXT DEFAULT ''",
                             # employer: who the email is from, for listing one no application matches.
@@ -1849,10 +1852,16 @@ def list_resume_files(*, include_removed: bool = False) -> list[dict]:
         return result
 
 
+RESUME_LEVELS = ("auto", "any", "intern", "full_time")
+
+
 def update_resume_file(file_id: int, *, category: str | None = None, label: str | None = None,
-                       is_default: bool | None = None, enabled: bool | int | None = None) -> None:
+                       is_default: bool | None = None, enabled: bool | int | None = None,
+                       level: str | None = None) -> None:
     if label is not None and not label.strip():
         raise ValueError("Enter a name for the resume")
+    if level is not None and level not in RESUME_LEVELS:
+        raise ValueError("Choose which roles the resume is for")
     with conn() as c:
         if c.execute("SELECT 1 FROM resume_files WHERE id=?", (file_id,)).fetchone() is None:
             raise ValueError("Resume file not found")
@@ -1864,6 +1873,8 @@ def update_resume_file(file_id: int, *, category: str | None = None, label: str 
             c.execute("UPDATE resume_files SET is_default=CASE WHEN id=? THEN 1 ELSE 0 END", (file_id,))
         if enabled is not None:
             c.execute("UPDATE resume_files SET enabled=? WHERE id=?", (int(bool(enabled)), file_id))
+        if level is not None:
+            c.execute("UPDATE resume_files SET role_level=? WHERE id=?", (level, file_id))
 
 
 def set_main_resume(file_id: int) -> str:
