@@ -27,6 +27,8 @@ from contextlib import contextmanager
 from functools import lru_cache
 from hashlib import sha1
 
+import shiboken6
+
 from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
@@ -59,6 +61,7 @@ from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractSpinBox,
     QCheckBox,
+    QFileDialog,
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -86,6 +89,35 @@ from . import fonts
 from .icons import icon_pixmap, jobhub_icon
 from .native_glass import GlassSurface, refresh_window_materials, window_has_native_glass
 from .theme import BACKDROP_GLOWS, DARK, PALETTES, current_colors, current_scheme
+
+_file_dialogs = 0
+
+
+def file_dialog_open() -> bool:
+    """True while a file picker opened through ``choose_files`` is on screen."""
+    return _file_dialogs > 0
+
+
+def choose_files(widget: QWidget, caption: str, start: str, filters: str, many: bool = False) -> list[str]:
+    """Open a file picker for ``widget`` and return the chosen paths.
+
+    The dialog is parented to the window, not the widget: a background refresh can
+    rebuild the widget while the modal dialog runs, and a native dialog whose parent
+    was deleted crashes the app when it returns. Views that rebuild on refresh check
+    ``file_dialog_open`` and wait. If the widget is gone anyway, nothing is returned.
+    """
+    global _file_dialogs
+    _file_dialogs += 1
+    try:
+        parent = widget.window()
+        if many:
+            paths, _ = QFileDialog.getOpenFileNames(parent, caption, start, filters)
+        else:
+            path, _ = QFileDialog.getOpenFileName(parent, caption, start, filters)
+            paths = [path] if path else []
+    finally:
+        _file_dialogs -= 1
+    return [p for p in paths if p] if shiboken6.isValid(widget) else []
 
 
 # --------------------------------------------------------------------------- motion

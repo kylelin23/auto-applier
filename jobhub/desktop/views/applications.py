@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLineEdit,
@@ -68,6 +67,8 @@ from ..widgets import (
     StatusPill,
     ToggleSwitch,
     button,
+    choose_files,
+    file_dialog_open,
     label,
 )
 
@@ -217,10 +218,10 @@ class FilePicker(QWidget):
 
     def _choose(self) -> None:
         start = str(Path(self.path).parent) if self.path else str(Path.home())
-        path, _ = QFileDialog.getOpenFileName(self, "Choose a file to attach", start,
-                                              "Documents (*.pdf *.doc *.docx *.txt *.rtf *.png *.jpg *.jpeg);;All files (*)")
-        if path:
-            self._set(path)
+        paths = choose_files(self, "Choose a file to attach", start,
+                             "Documents (*.pdf *.doc *.docx *.txt *.rtf *.png *.jpg *.jpeg);;All files (*)")
+        if paths:
+            self._set(paths[0])
 
     def _set(self, path: str) -> None:
         self.path = path
@@ -936,6 +937,8 @@ class ApplicationsView(QWidget):
 
     def set_applications(self, applications: list[dict], drafts: list[dict] | None = None) -> None:
         drafts = self.drafts if drafts is None else drafts
+        if file_dialog_open():
+            return   # rebuilding would delete the picker's question row; the next refresh applies it
         signature = (tuple(
             (a.get("id"), a.get("status"), a.get("finished_at"), a.get("candidate_note"),
              tuple(a.get("unanswered") or ()), len(a.get("log") or ()), a.get("submission_attempted"),

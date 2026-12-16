@@ -680,11 +680,14 @@ def test_finishing_is_all_plus_only_and_never_repeated_every_cycle(running, monk
     row, _ = _unfinished_workday(810, "Workday asks what Starployment has no saved answer for: Degree.")
     db.set_settings({"jarvis_mode": "all", "workday": {"create_accounts": True, "send": True}})
     tried = []
+    real_finish = scheduler._jarvis_finish
     monkeypatch.setattr(scheduler, "_jarvis_finish", lambda *a: tried.append(a) or ("skip", None))
     scheduler.jarvis_batch()
     assert tried == []
     db.set_settings({"jarvis_mode": "all_plus"})
-    monkeypatch.undo()
+    # Restore only this stub: monkeypatch.undo() would also undo the `store` fixture's
+    # config.DB_PATH and point the rest of the test at the candidate's real database.
+    monkeypatch.setattr(scheduler, "_jarvis_finish", real_finish)
     from jobhub import vault
     monkeypatch.setattr(scheduler, "STATE", scheduler.State())
     monkeypatch.setattr(scheduler, "rescore", lambda: None)

@@ -118,6 +118,7 @@ def test_resume_bank_rename_persists_and_updates_automatic_role_without_changing
     from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
     from jobhub.desktop.controller import DesktopController
     from jobhub.desktop.ui import JobHubWindow
+    from jobhub.desktop import widgets
     from jobhub.desktop.views import resume_builder
     from jobhub.tailor import resume_file_category
 
@@ -126,7 +127,7 @@ def test_resume_bank_rename_persists_and_updates_automatic_role_without_changing
     controller = DesktopController(window, scheduler_enabled=False, show_setup_on_start=False)
     try:
         source = make_pdf(store / "Ada_SWE_resume.pdf", ["Ada Example", "Software Engineer", "Python SQL"])
-        monkeypatch.setattr(resume_builder.QFileDialog, "getOpenFileNames", lambda *a: ([str(source)], ""))
+        monkeypatch.setattr(widgets.QFileDialog, "getOpenFileNames", lambda *a: ([str(source)], ""))
         files_view = window.profile.files
         files_view._choose()
         record = db.list_resume_files()[0]

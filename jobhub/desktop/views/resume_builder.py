@@ -10,7 +10,6 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QInputDialog,
@@ -27,7 +26,17 @@ from PySide6.QtWidgets import (
 
 from ..delegates import TwoLineDelegate
 from ..editors import BulletEditor, TagEditor
-from ..widgets import ElidedLabel, EmptyState, FormGroup, GlassPanel, SegmentedControl, ToggleSwitch, button, label
+from ..widgets import (
+    ElidedLabel,
+    EmptyState,
+    FormGroup,
+    GlassPanel,
+    SegmentedControl,
+    ToggleSwitch,
+    button,
+    choose_files,
+    label,
+)
 from ...tailor import RESUME_CATEGORIES, category_label, resume_file_category, resume_file_level
 
 CATEGORIES = tuple(item for item in RESUME_CATEGORIES if item[0] != "general")
@@ -386,8 +395,7 @@ class ResumeBuilder(QWidget):
 
     def _choose_import(self) -> None:
         from pathlib import Path
-        path, _ = QFileDialog.getOpenFileName(self, "Import resume", str(Path.home()), "PDF files (*.pdf)")
-        if path:
+        for path in choose_files(self, "Import resume", str(Path.home()), "PDF files (*.pdf)"):
             self.import_requested.emit(path)
 
 
@@ -560,7 +568,7 @@ class ResumeFiles(QWidget):
 
     def _choose(self) -> None:
         from pathlib import Path
-        paths, _ = QFileDialog.getOpenFileNames(self, "Add resume PDFs", str(Path.home()), "PDF files (*.pdf)")
+        paths = choose_files(self, "Add resume PDFs", str(Path.home()), "PDF files (*.pdf)", many=True)
         for path in paths:
             self.add_requested.emit(path, "auto")
 

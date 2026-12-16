@@ -126,3 +126,36 @@ def test_tracker_count_tiles_pick_the_matching_filter(app):
     assert view.filter.currentData() == "assessment" and visible() == ["C1"]
     QTest.mouseClick(view.tiles["total"], Qt.MouseButton.LeftButton, pos=QPoint(10, 10))
     assert view.filter.currentData() == "all" and len(visible()) == 3
+
+
+def test_a_refresh_while_choosing_a_file_never_deletes_the_picker(app, tmp_path, monkeypatch):
+    """JARVIS changes the list every few seconds; a rebuild under an open file dialog crashed the app."""
+    import shiboken6
+    from PySide6.QtWidgets import QFileDialog
+
+    from jobhub.desktop import widgets
+
+    transcript = tmp_path / "transcript.pdf"
+    transcript.write_bytes(b"%PDF-1.4")
+    question = {"id": "c", "label": "Transcript", "kind": "file", "required": True, "answer": None, "source": "none"}
+    draft = {"id": 1, "job_id": "1", "title": "Analyst", "company": "Example", "status": "needs_answers",
+             "updated_at": "1", "questions": [question]}
+    view = ApplicationsView()
+    view.set_applications([], [draft])
+    view.select_draft_for_job("1")
+    picker = view.draft_detail.rows[0].editor
+    sent = {"id": 9, "job_id": "9", "title": "Engineer", "company": "Other", "status": "applied",
+            "submission_attempted": 1, "log": [], "screenshots": [], "unanswered": []}
+
+    def dialog(parent, *_args):
+        assert parent is picker.window() and widgets.file_dialog_open()
+        view.set_applications([sent], [dict(draft, updated_at="2")])     # a background refresh mid-dialog
+        app.sendPostedEvents(None, 0)                                     # would run the rows' deleteLater
+        return str(transcript), ""
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(dialog))
+    picker._choose()
+    assert shiboken6.isValid(picker) and picker.path == str(transcript)
+    assert not widgets.file_dialog_open()
+    view.set_applications([sent], [dict(draft, updated_at="2")])          # the next refresh applies it
+    assert any(r.get("id") == 9 for r in view.records)
