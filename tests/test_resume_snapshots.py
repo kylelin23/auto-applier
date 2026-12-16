@@ -99,3 +99,18 @@ def test_apply_uploads_and_records_snapshot_of_original_resume_fallback(monkeypa
     if os.name != "nt":
         assert snapshot.stat().st_mode & 0o777 == 0o600
         assert later_snapshot.stat().st_mode & 0o777 == 0o600
+
+
+def test_uploaded_resume_carries_the_candidates_name():
+    from jobhub.tailor import resume_upload_name
+    assert resume_upload_name(Profile(first_name="Ada", last_name="Lovelace")) == "ada_lovelace_resume.pdf"
+    assert resume_upload_name(Profile(first_name="Mary Ann", last_name="O'Neil")) == "mary_ann_o_neil_resume.pdf"
+    assert resume_upload_name(None) == "resume.pdf"
+    job = local_job()
+    db.upsert_jobs([job])
+    application_id = db.reserve_application(job.id)
+    source = config.TAILORED / "draft.pdf"
+    source.write_bytes(b"tailored")
+    snapshot = Path(snapshot_resume_for_application(str(source), application_id, filename="ada_lovelace_resume.pdf"))
+    assert snapshot.name == "ada_lovelace_resume.pdf" and snapshot.read_bytes() == b"tailored"
+    assert Path(snapshot_resume_for_application(str(source), application_id, filename="x_resume.pdf")) == snapshot

@@ -284,6 +284,7 @@ DEFAULT_SETTINGS: dict = {
     # --- autonomy ---
     "setup_complete": False,     # first-run desktop setup completed by the candidate
     "jarvis_mode": "off",          # off | new (recent postings) | all (autonomous AI Autofill) | all_plus (ALL+, overnight)
+    "jarvis_ignore_busy": False,   # JARVIS scans, asks Luna, and sends even while the Mac is busy
     "auto_apply": False,           # when True the hourly loop applies to top jobs on its own
     "dry_run": False,              # fill every form but never click Submit
     "scan_interval_min": 60,
@@ -298,6 +299,12 @@ DEFAULT_SETTINGS: dict = {
     # Delete untouched postings that are no longer hiring: gone from a board that was
     # read successfully, or not found by any scan for ``unseen_days`` days.
     "prune": {"enabled": True, "unseen_days": 21},
+    # --- the candidate's own posting rubric (rubric.py): a 1–10 rating decides each score ---
+    # home_area: places that need no relocation; gap_skills: skills the candidate lacks (a
+    # required one lowers the stack match); text: the rubric itself, which Luna reads before
+    # JARVIS sends (luna_review), setting aside postings it rates under luna_min.
+    "rubric": {"enabled": False, "home_area": [], "gap_skills": [], "text": "", "luna_review": False,
+               "luna_min": 6},
     # --- sending: applications sent side by side, each in its own background browser ---
     "parallel_sends": 4,
     "parallel_prepare": 8,         # forms read and Luna/AI Autofill drafts run at once while preparing
@@ -311,6 +318,9 @@ DEFAULT_SETTINGS: dict = {
     # --- targeting ---
     "target_titles": [],
     "exclude_title_words": [],
+    # Words in a title that raise or lower its role-type score (scoring._role_fit), e.g. full stack / mobile.
+    "rank_higher_title_words": [],
+    "rank_lower_title_words": [],
     "include_internships": False,
     "preferred_locations": [],
     "favorite_locations": ["New York", "Chicago", "Los Angeles", "San Francisco"],
@@ -521,6 +531,14 @@ def validate_settings(settings: dict) -> dict:
         enabled: StrictBool
         unseen_days: StrictInt = Field(ge=3, le=365)
 
+    class Rubric(StrictModel):
+        enabled: StrictBool
+        home_area: list[StrictStr] = Field(max_length=200)
+        gap_skills: list[StrictStr] = Field(max_length=200)
+        text: StrictStr = Field(max_length=100_000)
+        luna_review: StrictBool
+        luna_min: StrictInt = Field(ge=1, le=10)
+
     class ResumeBuilder(StrictModel):
         one_page: StrictBool
         luna_select: StrictBool
@@ -589,6 +607,7 @@ def validate_settings(settings: dict) -> dict:
         font: Literal["Claude", "System"]
         setup_complete: StrictBool
         jarvis_mode: Literal["off", "new", "all", "all_plus"] = "off"
+        jarvis_ignore_busy: StrictBool = False
         auto_apply: StrictBool
         dry_run: StrictBool
         scan_interval_min: StrictInt = Field(ge=5, le=10080)
@@ -596,6 +615,7 @@ def validate_settings(settings: dict) -> dict:
         company_cap: CompanyCap
         mix_role_families: StrictBool
         prune: Prune
+        rubric: Rubric
         parallel_sends: StrictInt = Field(ge=1, le=24)
         parallel_prepare: StrictInt = Field(ge=1, le=32)
         parallel_agent_calls: StrictInt = Field(ge=1, le=16)
@@ -605,6 +625,8 @@ def validate_settings(settings: dict) -> dict:
         block_engaged_employers: StrictBool = True
         target_titles: list[StrictStr] = Field(max_length=300)
         exclude_title_words: list[StrictStr] = Field(max_length=100)
+        rank_higher_title_words: list[StrictStr] = Field(default_factory=list, max_length=100)
+        rank_lower_title_words: list[StrictStr] = Field(default_factory=list, max_length=100)
         include_internships: StrictBool
         preferred_locations: list[StrictStr] = Field(max_length=100)
         favorite_locations: list[StrictStr] = Field(default_factory=lambda: ["New York", "Chicago", "Los Angeles", "San Francisco"], max_length=100)

@@ -182,3 +182,10 @@ def test_a_choice_listed_twice_in_different_case_is_still_chosen():
     assert pick_option(["LinkedIn", "Linkedin"], "LinkedIn") == "LinkedIn"
     assert pick_option(["Linkedin", "LINKEDIN"], "LinkedIn") == "Linkedin"
     assert pick_option(["LinkedIn Recruiter", "LinkedIn Job Board"], "LinkedIn") is None
+
+
+def test_work_authorization_for_all_employers_is_never_read_as_a_former_employer_question():
+    label = "Are you currently authorized to work for all employers in the country where this job is based?"
+    assert ask(label, ats="greenhouse") != "No"
+    assert ask(label, ats="greenhouse", work_authorized_us="Yes") != "No"
+    assert ask("Have you ever worked for PwC or Deloitte?") == "No"

@@ -123,8 +123,8 @@ def stylesheet(appearance: str | None = None) -> str:
     QLineEdit#search:focus {{ padding: 4px 9px 4px 3px; }}
     QLineEdit#search[nativeGlass="true"], QLineEdit#search[nativeGlass="true"]:hover,
     QLineEdit#search[nativeGlass="true"]:focus {{ background: transparent; }}
-    QPlainTextEdit#evidence {{ background: {inset_fill}; border: none; border-radius: 12px;
-        padding: 10px; color: {c['text_muted']}; font-size: 12px; }}
+    QPlainTextEdit#evidence, QTextBrowser#evidence {{ background: {inset_fill}; border: none; border-radius: 12px;
+        padding: 12px 14px; color: {c['text_muted']}; font-size: 12px; }}
     QSpinBox {{ padding-right: 22px; min-width: 64px; }}
     QSpinBox[stepper="true"] {{ padding-right: 10px; min-width: 0; }}
     QSpinBox[stepper="true"]:focus {{ padding-right: 9px; }}

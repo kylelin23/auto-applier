@@ -693,3 +693,19 @@ def test_finishing_is_all_plus_only_and_never_repeated_every_cycle(running, monk
         status="needs_human", message="Workday kept the current step 3 of 6 page open.", submission_attempted=True))
     scheduler.jarvis_batch()
     assert scheduler.finish_candidates() == []                 # set aside for days, not retried next cycle
+
+
+def test_keep_working_when_busy_skips_every_busy_wait(monkeypatch):
+    monkeypatch.setattr(governor, "busy", lambda **_: True)
+    monkeypatch.setattr(jarvis, "_deferred", {})
+    pushing = {"jarvis_mode": "all", "jarvis_ignore_busy": True}
+    assert jarvis.ignores_busy(pushing)
+    assert not jarvis.hold("scan", pushing) and not jarvis.hold("send", pushing) and not jarvis.hold("apply", pushing)
+    assert jarvis.hold("scan", {"jarvis_mode": "all"})                 # without the choice it still waits
+    assert not jarvis.ignores_busy({"jarvis_mode": "off", "jarvis_ignore_busy": True})   # only while JARVIS is on
+    monkeypatch.setattr(governor, "wait_for_headroom", lambda *a, **k: pytest.fail("waited for headroom"))
+    monkeypatch.setattr(agents, "_complete", lambda prompt, settings, timeout: "ok")
+    assert agents.complete("hi", pushing) == "ok"                       # no "deferred this AI call" error
+    monkeypatch.setattr(governor, "wait_for_headroom", lambda *a, **k: None)
+    with pytest.raises(agents.AgentError, match="busy"):
+        agents.complete("hi", {"jarvis_mode": "all"})

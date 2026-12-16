@@ -17,7 +17,7 @@ from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from .. import config, db, email_tracker, governor, jarvis, prepare, scheduler
+from .. import config, db, email_tracker, governor, jarvis, prepare, scheduler, sent_view
 from ..setup import merge_resume_into_library, save_resume_library, save_setup
 from .ui import JobHubWindow, SetupWizard
 
@@ -32,7 +32,7 @@ QUICK_TASKS = frozenset({"preview", "vault_auth", "agent_status", "agent_test", 
 
 SCORING_KEYS = frozenset({
     "target_titles", "preferred_locations", "exclude_title_words", "include_internships",
-    "remote_ok", "min_salary", "years_experience",
+    "rank_higher_title_words", "rank_lower_title_words", "rubric", "remote_ok", "min_salary", "years_experience",
 })
 
 
@@ -123,6 +123,8 @@ class DesktopController(QObject):
         window.open_url_requested.connect(self.open_url)
         window.apps.note_save_requested.connect(self.save_application_note)
         window.apps.resume_requested.connect(self.open_resume)
+        window.apps.sent_page_requested.connect(self.open_sent_page)
+        window.apps.file_requested.connect(self.open_data_file)
         window.jobs.query_changed.connect(self.refresh)
         # Apply flow and prepared applications
         window.dashboard.apply_plan_requested.connect(self.start_plan)
@@ -659,6 +661,24 @@ class DesktopController(QObject):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(resume)))
             return
         self._status("The resume file recorded for this attempt is no longer available", tone="warning")
+
+    def open_sent_page(self, app_id: int) -> None:
+        """Write the private "what was sent" page for one application and open it in the browser."""
+        try:
+            application = db.get_application(app_id)
+            if application is None:
+                return
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(sent_view.write_page(application))))
+        except Exception as exc:  # noqa: BLE001
+            self._status(f"Could not open the application page: {exc}", tone="error")
+
+    def open_data_file(self, path: str) -> None:
+        """Open a file the evidence panel links to (a screenshot), only from the data folder."""
+        target = Path(path).expanduser().resolve()
+        if target.is_file() and target.is_relative_to(config.DATA.resolve()):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+        else:
+            self._status("That file is no longer available", tone="warning")
 
     def save_application_note(self, app_id: int, note: str) -> None:
         try:
@@ -1213,12 +1233,14 @@ class DesktopController(QObject):
         """Start queued sends while browser slots are free, never two to one employer at once."""
         if self._stopping.is_set():
             return
-        limit = self._parallel_sends(db.get_settings())
+        settings = db.get_settings()
+        limit = self._parallel_sends(settings)
+        pushing = jarvis.ignores_busy(settings)
         busy = set(self._send_active.values())
         for draft_id in list(self._send_queue):
             if len(self._send_active) >= limit:
                 break
-            if self._send_active and governor.busy():
+            if self._send_active and not pushing and governor.busy():
                 # The computer is busy: keep the sends already running and look again shortly.
                 if not self._pump_waiting:
                     self._pump_waiting = True

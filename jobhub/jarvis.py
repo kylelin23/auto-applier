@@ -65,6 +65,11 @@ def automatic(settings: dict) -> bool:
     return active(settings)
 
 
+def ignores_busy(settings: dict | None) -> bool:
+    """The candidate's choice to let JARVIS work through busy spells (Settings → JARVIS)."""
+    return bool(settings) and active(settings) and bool(settings.get("jarvis_ignore_busy"))
+
+
 def hold(kind: str, settings: dict | None = None) -> bool:
     """True when ``kind`` of work ("scan", "apply", "send") should wait because the computer is busy.
 
@@ -74,6 +79,8 @@ def hold(kind: str, settings: dict | None = None) -> bool:
     waits only while the Mac is near its limits, for at most ``PLUS_DEFER_SECONDS``.
     """
     from . import governor
+    if ignores_busy(settings):
+        return False
     boost = plus(settings) if settings is not None else False
     busy = (governor.busy(load_per_core=PLUS_LOAD_PER_CORE, min_free=PLUS_MIN_FREE_MEMORY) if boost
             else governor.busy())

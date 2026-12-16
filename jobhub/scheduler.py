@@ -17,7 +17,7 @@ from .priority import held_from_automation
 from .readiness import preflight_job
 from .scoring import score_all
 from .sources import SOURCES
-from .tailor import resume_for_job, snapshot_resume_for_application
+from .tailor import resume_for_job, resume_upload_name, snapshot_resume_for_application
 
 # Applications may run side by side, each in its own browser (see engine.browser_profile_slot).
 # The candidate's "parallel_sends" setting decides how many; this is the hard ceiling.
@@ -88,6 +88,7 @@ def _scan_settings(settings: dict) -> dict:
 
 # Settings that change a score (desktop/controller.SCORING_KEYS lists the same ones).
 _SCORING_SETTINGS = ("target_titles", "preferred_locations", "exclude_title_words", "include_internships",
+                     "rank_higher_title_words", "rank_lower_title_words", "rubric",
                      "remote_ok", "min_salary", "years_experience", "favorite_locations")
 # A full rescore also refreshes time-based parts (freshness, posting age); between
 # full passes only postings inserted or changed since the last pass are scored.
@@ -113,7 +114,8 @@ def rescore(force: bool = False) -> None:
             or time.time() - _rescored["at"] > FULL_RESCORE_SECONDS)
     jobs = db.list_jobs(status="all", limit=100000) if full else db.jobs_changed_since(_rescored["since"])
     if jobs:
-        db.update_scores(score_all(jobs, profile, settings))
+        reviews = db.rubric_reviews() if (settings.get("rubric") or {}).get("enabled") else None
+        db.update_scores(score_all(jobs, profile, settings, reviews))
     _rescored["since"] = started
     if full:
         _rescored.update(key=key, at=time.time())
@@ -150,7 +152,8 @@ def enrich_job(job: Job) -> Job:
         if enriched.ats != job.ats or job_fingerprint(enriched) != job_fingerprint(job):
             raise PostingRefreshError("The public posting no longer matches this saved vacancy. Review it before continuing.")
         refreshed = db.refresh_job_metadata(job.id, enriched)
-        score, detail = score_all([refreshed], db.get_profile(), db.get_settings())[refreshed.id]
+        score, detail = score_all([refreshed], db.get_profile(), db.get_settings(),
+                                  db.rubric_reviews([refreshed.id]))[refreshed.id]
         db.update_scores({refreshed.id: (score, detail)})
         refreshed.score, refreshed.score_json = score, detail
         return refreshed
@@ -380,6 +383,7 @@ def apply_one(job_id: str, dry_run: bool | None = None, application_id: int | No
             chosen = resume_override if resume_override and Path(resume_override).is_file() else None
             resume = snapshot_resume_for_application(
                 chosen or resume_for_job(profile, job, settings), application_id,
+                filename=resume_upload_name(profile),
             )
             result = apply_to_job(job, profile, settings, resume, dry_run=dry_run, assist=assist)
             if result.status not in ("applied", "dry_run", "needs_human", "failed"):
@@ -587,12 +591,60 @@ def _jarvis_finish(job: Job, application_id: int, mode: str) -> tuple[str, dict 
     return "result", result
 
 
+def rubric_review(job: Job, settings: dict, profile) -> bool:
+    """Before an unattended send, Luna reads the posting with the candidate's rubric (settings.rubric).
+
+    Returns True when the send may go ahead: the review is off, or Luna rated it at least
+    ``luna_min``. A lower rating replaces the rules' rating, so the posting drops below the
+    send threshold for good (until its text changes). Without a reading (Luna unavailable or an
+    unusable reply), the posting is set aside for a while rather than sent unread."""
+    rubric = settings.get("rubric") or {}
+    if not (rubric.get("enabled") and rubric.get("luna_review") and (rubric.get("text") or "").strip()):
+        return True
+    from . import luna
+    from .agents import AgentError
+    from .scoring import description_hash, score_job
+    text_hash = description_hash(job.description)
+    review = db.rubric_reviews([job.id]).get(job.id)
+    if not review or review["hash"] != text_hash:
+        # Read the current posting: stored descriptions can be a board's short listing.
+        try:
+            job = enrich_job(job)
+        except PostingGone:
+            raise
+        except Exception:  # noqa: BLE001 - the stored text still serves for a review
+            pass
+        text_hash = description_hash(job.description)
+        review = db.rubric_reviews([job.id]).get(job.id)
+    if not review or review["hash"] != text_hash:
+        try:
+            reading = luna.rate_posting(job, settings)
+        except AgentError as error:
+            _set_aside(job, f"Luna could not review it with your rubric: {error}", "transient")
+            return False
+        if reading is None:
+            _set_aside(job, "Luna's rubric review was unreadable", "transient")
+            return False
+        db.save_rubric_review(job.id, text_hash, reading["rating"], reading["blocked"], reading["summary"])
+        review = {"hash": text_hash, **reading}
+        db.update_scores({job.id: score_job(job, profile, settings, review)})
+        db.add_event(f"Luna rated {job.company} / {job.title} {reading['rating']}/10 with your rubric"
+                     + (f": {reading['summary']}" if reading["summary"] else ""), "info", job.id)
+    return int(review["rating"]) >= int(rubric.get("luna_min", 6)) and not review.get("blocked")
+
+
 def _jarvis_attempt(job: Job, mode: str, sweep: bool, profile) -> tuple[str, dict | None]:
     """One JARVIS application: ("result", outcome), ("skip", None) to try another, or ("stop", None)."""
     from . import prepare
     current = db.get_settings()
     job = db.get_job(job.id)
     if job is None or not jarvis.eligible(job, current) or not jarvis.not_repeated([job]):
+        return "skip", None
+    try:
+        if not rubric_review(job, current, profile):
+            return "skip", None
+    except PostingGone:
+        db.set_job_status(job.id, "skipped")
         return "skip", None
     if job.ats == "workday":
         from . import vault

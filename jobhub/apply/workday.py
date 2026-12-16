@@ -662,8 +662,12 @@ class WorkdayEngine(FormEngine):
         return label
 
     def _fallback_guess(self, field: dict, options: list[str]):
-        from ..luna import DEMOGRAPHIC_RE
+        from ..luna import DEMOGRAPHIC_RE, SOCIAL_X_RE, website_question
         label, kind = field["label"], field["kind"]
+        if SOCIAL_X_RE.search(label):
+            return None        # the candidate does not share a Twitter / X account
+        if website_question(label):
+            return None        # only the candidate's own website, never their GitHub
         options = [o for o in options if o.strip() and not re.fullmatch(r"select one|-+|please select.*", o.strip(), re.I)]
         if DEMOGRAPHIC_RE.search(label):
             # Only the candidate's own saved answer on the same topic ("What is your gender/gender

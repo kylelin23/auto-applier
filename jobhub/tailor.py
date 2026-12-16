@@ -813,7 +813,15 @@ def resume_for_job(profile: Profile, job: Job, settings: dict) -> str:
     return resume_choice(profile, job, settings)[0]
 
 
-def snapshot_resume_for_application(resume_path: str, application_id: int) -> str:
+def resume_upload_name(profile: Profile | None) -> str:
+    """The file name employers see on an uploaded resume: ``first_last_resume.pdf``."""
+    parts = [re.sub(r"[^a-z0-9]+", "_", (part or "").strip().lower()).strip("_")
+             for part in ((profile.first_name, profile.last_name) if profile else ())]
+    stem = "_".join(part for part in parts if part)
+    return f"{stem}_resume.pdf" if stem else "resume.pdf"
+
+
+def snapshot_resume_for_application(resume_path: str, application_id: int, filename: str = "") -> str:
     """Create or reuse a private, immutable resume copy for one application.
 
     Tailored drafts are stored at a deterministic per-job path and can be
@@ -830,7 +838,25 @@ def snapshot_resume_for_application(resume_path: str, application_id: int) -> st
     snapshot_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
     if os.name != "nt":
         snapshot_dir.chmod(0o700)
-    destination = snapshot_dir / f"application-{application_id}.pdf"
+    legacy = snapshot_dir / f"application-{application_id}.pdf"
+    if legacy.is_file() and not legacy.is_symlink():
+        config.secure_file(legacy)
+        return str(legacy)          # a copy made before uploads were named for the candidate
+    # Each application's copy sits in its own folder so it can carry the name employers see
+    # (resume_upload_name), e.g. applications/17/kyle_lin_resume.pdf.
+    name = filename if re.fullmatch(r"[a-z0-9_]{1,80}\.pdf", filename or "") else "resume.pdf"
+    folder = snapshot_dir / str(application_id)
+    if folder.is_symlink():
+        raise ValueError("The application resume snapshot directory is not safe")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if os.name != "nt":
+        folder.chmod(0o700)
+    existing = [p for p in folder.glob("*.pdf") if p.is_file() and not p.is_symlink()]
+    if existing:
+        config.secure_file(existing[0])
+        return str(existing[0])
+    destination = folder / name
+    snapshot_dir = folder
     if destination.is_symlink():
         raise ValueError("The application resume snapshot is not a regular file")
     if destination.exists():

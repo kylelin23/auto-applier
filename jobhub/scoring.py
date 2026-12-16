@@ -1,7 +1,12 @@
 """Deterministic job scoring (0-100) with a transparent breakdown. No LLM required.
 
 Components (max points):
-  title_fit 30 | skills_fit 20 | seniority 12 | location 10 | salary 8 | freshness 8 | ease 12
+  title_fit 15 | skills_fit 30 | role_fit 15 | seniority 12 | location 10 | salary 4 | freshness 8 | ease 6
+`skills_fit` is a neutral 15 plus up to 15 for the resume's stack, each skill weighed by how often
+its experience and projects use it;
+`role_fit` compares the kind of role in the title (full-stack, mobile, data...) with the kinds
+of work the resume describes, adjusted by the candidate's rank-higher and rank-lower words
+(a rank-lower word makes it -10).
 `ease` measures form automation support. Scores are ranking heuristics, never
 admission probabilities or estimates of future income.
 """
@@ -194,6 +199,144 @@ def _description_signals(job_id: str, desc: str, title: str, skills: tuple[str, 
     return signals
 
 
+# --------------------------------------------------------------- resume fit
+# Names a resume lists a tool under differ from how postings write it: "AWS Lambda" and
+# "Lambda", "Node.js" and "Node", "PostgreSQL" and "Postgres", "HTML/CSS" and "CSS".
+_VENDOR_PREFIX_RE = re.compile(r"^(?:apache|amazon|aws|google cloud|google|gcp|microsoft|azure)\s+")
+_UMBRELLAS = (  # (prefix pattern, display name, terms a posting uses for the platform)
+    (re.compile(r"^(?:aws|amazon)\b"), "aws", ("aws", "amazon web services")),
+    (re.compile(r"^(?:gcp|google cloud)\b"), "gcp", ("gcp", "google cloud")),
+    (re.compile(r"^azure\b"), "azure", ("azure",)),
+)
+_TERM_ALIASES = {"postgresql": ("postgres",), "kubernetes": ("k8s",), "golang": ("go lang",),
+                 "c++": ("cpp",), "c#": ("csharp",)}
+# Bare names too common as ordinary words to count as the tool ("next steps", "express interest").
+_AMBIGUOUS_BARE = frozenset({"next", "express", "ember", "meteor", "backbone", "go", "rest", "spring"})
+
+
+@lru_cache(maxsize=4096)
+def skill_terms(skill: str) -> tuple[str, ...]:
+    """Every spelling a posting may use for one resume skill, lowercase."""
+    s = skill.strip().lower()
+    terms = [s]
+    for part in re.split(r"[/(),]", s):
+        part = part.strip()
+        if not part:
+            continue
+        terms.append(part)
+        bare = _VENDOR_PREFIX_RE.sub("", part)
+        terms.append(bare)
+        for word in (part, bare):
+            if word.endswith(".js"):
+                terms.append(word[:-3] + "js")
+                if word[:-3] not in _AMBIGUOUS_BARE:
+                    terms.append(word[:-3])
+            if word.endswith(" css") and word[:-4] not in _AMBIGUOUS_BARE:
+                terms.append(word[:-4])
+        terms.extend(_TERM_ALIASES.get(bare, ()))
+    return tuple(t for t in dict.fromkeys(terms) if len(t) > 1)
+
+
+# Kinds of software work, read from job titles and from the candidate's own experience.
+ROLE_TYPES: dict[str, re.Pattern] = {
+    "full-stack": re.compile(r"full[- ]?stack"),
+    "frontend": re.compile(r"front[- ]?end|\bui engineer|\bweb (?:developer|engineer|app)"),
+    "backend": re.compile(r"back[- ]?end|\b(?:rest(?:ful)?\s+)?apis?\b|\bserver[- ]side|microservices?"),
+    "web": re.compile(r"\bweb(?:site|sites| app| application)?\b"),
+    "mobile": re.compile(r"\bmobile\b|\bios\b|\bandroid\b|react native|flutter|\bswift(?:ui)?\b|\bkotlin\b|app store"),
+    "cloud": re.compile(r"\bcloud\b|infrastructure|devops|\bsre\b|site reliability|\bplatform engineer"),
+    "ai": re.compile(r"machine learning|\bml\b|\bai\b|artificial intelligence|\bllms?\b|deep learning|\bagents?\b"),
+    "data": re.compile(r"\bdata (?:engineer|scien|analy|platform|pipeline)|analytics|\betl\b"),
+    "embedded": re.compile(r"embedded|firmware|microcontroller|hardware|fpga|robotics|\brtos\b"),
+    "security": re.compile(r"security|offensive|threat|\bsoc\b"),
+    "quant": re.compile(r"\bquant|trading|\btrader\b"),
+    "games": re.compile(r"\bgames?\b|gameplay|graphics|\bunity\b|unreal"),
+}
+
+
+_SKILLS_HEADING_RE = re.compile(r"^\s*(?:technical\s+)?(?:skills|technologies|tech stack|tools)\b", re.I)
+_OTHER_HEADING_RE = re.compile(r"^\s*(?:experience|work experience|projects|education|awards|honors|summary|"
+                               r"leadership|activities|publications|volunteer)\s*$", re.I)
+
+
+def _without_skills_section(text: str) -> str:
+    kept, skipping = [], False
+    for line in text.splitlines():
+        if _SKILLS_HEADING_RE.match(line):
+            skipping = True
+        elif skipping and _OTHER_HEADING_RE.match(line):
+            skipping = False
+        if not skipping:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def _usage_text(profile: Profile) -> str:
+    """What the candidate has done: the whole resume except its skills list, so a listed skill
+    counts as used only where a role or project uses it. Without resume text, the saved roles
+    and projects."""
+    if (profile.raw_text or "").strip():
+        return _without_skills_section(profile.raw_text).lower()
+    parts = [profile.headline, profile.summary]
+    for e in profile.experience:
+        parts += [e.title, *e.bullets, *e.tech]
+    for p in profile.projects:
+        parts += [p.name, p.role, *p.bullets, *p.tech]
+    return "\n".join(x for x in parts if x).lower()
+
+
+@lru_cache(maxsize=8)
+def _resume_signals(skills: tuple[str, ...], usage: str) -> tuple[tuple[tuple[str, tuple[str, ...], float], ...],
+                                                                   float, tuple[tuple[str, float], ...]]:
+    """Weighted skills and role-type affinity from the resume.
+
+    A skill counts 1 for being listed and 2 more for each place (up to three) the experience or
+    projects use it, so the stack the candidate actually builds with outweighs a list entry.
+    Returns (skill, terms, weight) rows, the weight a strong match needs, and role affinities.
+    """
+    rows: list[tuple[str, tuple[str, ...], float]] = []
+    names = {s.lower() for s in skills}
+    for skill in skills:
+        terms = skill_terms(skill)
+        uses = sum(len(_skill_pattern(t).findall(usage)) for t in terms)
+        rows.append((skill, terms, 1.0 + 2 * min(3, uses)))
+    for pattern, name, terms in _UMBRELLAS:
+        if name not in names and any(pattern.match(s.lower()) for s in skills):
+            uses = sum(len(_skill_pattern(t).findall(usage)) for t in terms)
+            rows.append((name.upper(), terms, 1.0 + 2 * min(3, uses)))
+    core = sum(sorted((w for *_, w in rows), reverse=True)[:8])
+    counts = {kind: len(rx.findall(usage)) for kind, rx in ROLE_TYPES.items()}
+    top = max(counts.values(), default=0)
+    affinity = tuple((kind, n / top if top else 0.0) for kind, n in counts.items())
+    return tuple(rows), core * 0.8, affinity
+
+
+def _word_in(word: str, text: str) -> bool:
+    """A setting's word in a title, ignoring hyphens and spaces inside it ("full stack" ~ "Full-Stack")."""
+    w = re.sub(r"[-\s]+", " ", word.strip().lower())
+    if not w:
+        return False
+    t = re.sub(r"[-\s]+", " ", text)
+    return bool(re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", t)
+                or (" " in w and re.search(r"(?<!\w)" + re.escape(w.replace(" ", "")) + r"(?!\w)", t)))
+
+
+def _role_fit(title: str, affinity: dict[str, float], settings: dict) -> tuple[float, str]:
+    """-10 to 15: how well the kind of role in the title matches the candidate's own work and wishes.
+
+    A rank-lower word costs points outright, so a strong stack match cannot carry a kind of
+    role the candidate would rather not do."""
+    if any(_word_in(w, title) for w in settings.get("rank_lower_title_words") or []):
+        return -10.0, "ranked lower by your preferences"
+    if any(_word_in(w, title) for w in settings.get("rank_higher_title_words") or []):
+        return 15.0, "ranked higher by your preferences"
+    kinds = [kind for kind, rx in ROLE_TYPES.items() if rx.search(title)]
+    if not kinds or not any(affinity.values()):
+        return 9.0, ", ".join(kinds)
+    best = max(affinity.get(kind, 0.0) for kind in kinds)
+    return round(3 + 12 * best, 1), ", ".join(kinds)
+
+
 def _parse_dt(s: str | None) -> datetime | None:
     if not s:
         return None
@@ -204,7 +347,7 @@ def _parse_dt(s: str | None) -> datetime | None:
         return None
 
 
-def score_job(job: Job, profile: Profile | None, settings: dict) -> tuple[float, dict]:
+def score_job(job: Job, profile: Profile | None, settings: dict, review: dict | None = None) -> tuple[float, dict]:
     title = job.title.lower()
     desc = (job.description or "").lower()
     d: dict[str, float | str] = {}
@@ -214,17 +357,27 @@ def score_job(job: Job, profile: Profile | None, settings: dict) -> tuple[float,
     best = _title_match(title, targets)
     if best == 0 and re.search(r"engineer|developer|economist|actuar|trader", title):
         best = 0.35
-    d["title_fit"] = round(30 * best, 1)
+    d["title_fit"] = round(15 * best, 1)
 
-    # --- skills fit ---
-    skills = [s.lower() for s in (profile.skills if profile else [])]
+    # --- skills fit: the resume's stack, weighted by how much the candidate has used each tool ---
+    skills = [s for s in (profile.skills if profile else []) if len(s.strip()) > 1]
     studied = _academic_terms(tuple((e.degree, e.field, tuple(e.details)) for e in profile.education)) if profile else ()
-    sought = tuple(s for s in dict.fromkeys(skills + list(studied)) if len(s) > 1)
-    skill_hits, entry_in_desc, need_years, clearance = _description_signals(job.id, desc, title, sought)
-    hits = list(skill_hits)
-    denom = max(6, min(len(skills), 25)) if skills else 1
-    d["skills_fit"] = round(20 * min(1.0, len(hits) / denom * 1.5), 1)
-    d["matched_skills"] = ", ".join(hits[:12])
+    listed = tuple(dict.fromkeys([s.strip() for s in skills] + [s for s in studied if len(s) > 1]))
+    rows, needed, affinity = _resume_signals(listed, _usage_text(profile)) if profile else ((), 0.0, ())
+    sought = tuple(dict.fromkeys(t for _, terms, _ in rows for t in terms))
+    term_hits, entry_in_desc, need_years, clearance = _description_signals(job.id, desc, title, sought)
+    found = set(term_hits)
+    matched = [(skill, weight) for skill, terms, weight in rows if found.intersection(terms)]
+    # A bonus, never a penalty: every posting starts at a neutral 15, since a short or vague
+    # overview names few tools. A posting that asks for much of the resume's stack earns up to
+    # 15 more, growing faster as the match grows (half the stack earns about a third of it).
+    match = min(1.0, sum(w for _, w in matched) / max(needed, 1.0)) if rows else 0.0
+    d["skills_fit"] = round(15 + 15 * match ** 1.5, 1)
+    matched.sort(key=lambda m: -m[1])
+    d["matched_skills"] = ", ".join(skill for skill, _ in matched[:12])
+
+    # --- role type: full-stack, mobile, data... against the candidate's own experience ---
+    d["role_fit"], d["role_type"] = _role_fit(title, dict(affinity), settings)
 
     # --- seniority ---
     experience_years = float(settings.get("years_experience", 0))
@@ -253,10 +406,10 @@ def score_job(job: Job, profile: Profile | None, settings: dict) -> tuple[float,
     # --- salary ---
     minsal = int(settings.get("min_salary", 0) or 0)
     ref = job.salary_max or job.salary_min
-    if not ref: sal = 4
-    elif ref >= minsal * 1.5: sal = 8
-    elif ref >= minsal: sal = 6.5
-    elif ref >= minsal * 0.8: sal = 3
+    if not ref: sal = 2
+    elif ref >= minsal * 1.5: sal = 4
+    elif ref >= minsal: sal = 3.5
+    elif ref >= minsal * 0.8: sal = 1.5
     else: sal = 0
     d["salary"] = sal
 
@@ -272,9 +425,9 @@ def score_job(job: Job, profile: Profile | None, settings: dict) -> tuple[float,
     if job.raw.get("sponsorship") in ("Does Not Offer Sponsorship", "U.S. Citizenship is Required"):
         ease -= 0  # informative only; user profile decides. Keep neutral.
     if clearance: ease -= 4
-    d["ease"] = max(0, ease)
+    d["ease"] = max(0, ease) / 2      # form support matters less than fit
 
-    total = sum(v for k, v in d.items() if isinstance(v, (int, float)) and k != "age_days")
+    total = max(0.0, sum(v for k, v in d.items() if isinstance(v, (int, float)) and k != "age_days"))
     d["total"] = round(total, 1)
     from .sources.base import title_wanted
     reasons = []
@@ -310,10 +463,33 @@ def score_job(job: Job, profile: Profile | None, settings: dict) -> tuple[float,
     if age_days is not None and age_days > 180:
         reasons.append("Posting date is over 180 days old")
     if job.salary_max and minsal and job.salary_max < minsal: reasons.append("Salary below your target")
+    # --- the candidate's own rubric (settings.rubric): a 1–10 rating decides the score ---
+    if (settings.get("rubric") or {}).get("enabled"):
+        from . import rubric as _rubric
+        rated = _rubric.rate(job, settings, strong_ratio=match, strong_names=[n for n, _ in matched],
+                             need_years=need_years)
+        if review and review.get("hash") == description_hash(job.description) and review.get("rating"):
+            rated.update(rating=int(review["rating"]), source="luna", luna_summary=review.get("summary", ""),
+                         blocked=bool(review.get("blocked")) or int(review["rating"]) <= 2)
+        d["rubric"] = rated
+        # rating × 10, with the resume match deciding order inside one rating (60 means 6/10).
+        total = min(100.0, rated["rating"] * 10 + round(9 * min(total, 100.0) / 100, 1))
+        if rated["blocked"] and rated["source"] == "rules":
+            reasons.append("Rubric: " + "; ".join(rated["block_reasons"]))
+        elif rated["source"] == "luna" and rated["rating"] < 6:
+            reasons.append(f"Luna rated it {rated['rating']}/10 with your rubric")
     d["auto_apply_eligible"] = not reasons
     d["review_reasons"] = reasons
     return round(total, 1), d
 
 
-def score_all(jobs: list[Job], profile: Profile | None, settings: dict) -> dict[str, tuple[float, dict]]:
-    return {j.id: score_job(j, profile, settings) for j in jobs}
+def description_hash(description: str | None) -> str:
+    """Identifies the posting text a Luna rubric review read, so an edited posting is read again."""
+    import hashlib
+    return hashlib.sha1((description or "").encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def score_all(jobs: list[Job], profile: Profile | None, settings: dict,
+              reviews: dict[str, dict] | None = None) -> dict[str, tuple[float, dict]]:
+    reviews = reviews or {}
+    return {j.id: score_job(j, profile, settings, reviews.get(j.id)) for j in jobs}

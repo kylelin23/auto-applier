@@ -99,7 +99,7 @@ $('#btn-import').onclick = () => {
 async function openJob(id) {
   const j = await api('/api/jobs/' + encodeURIComponent(id)), bd = j.score_json || {};
   modal(`<h2>${esc(j.title)}</h2><p class="muted">${esc(j.company)} · ${esc(j.location)}</p><p class="small muted">Match scores compare your preferences and resume. They are not hiring probabilities.</p>
-  <div class="breakdown">${[['title_fit','Title'],['skills_fit','Skills'],['seniority','Experience'],['location','Location'],['salary','Salary'],['freshness','Freshness'],['ease','Form support']].map(([k,l])=>`<div>${l}<b>${esc(bd[k] ?? '?')}</b></div>`).join('')}</div>
+  <div class="breakdown">${[['title_fit','Title'],['skills_fit','Skills'],['role_fit','Role type'],['seniority','Experience'],['location','Location'],['salary','Salary'],['freshness','Freshness'],['ease','Form support']].map(([k,l])=>`<div>${l}<b>${esc(bd[k] ?? '?')}</b></div>`).join('')}</div>
   ${bd.review_reasons?.length ? `<p class="notice">${esc(bd.review_reasons.join(' · '))}</p>` : ''}
   <p class="small muted">${bd.matched_skills ? `Matched skills: ${esc(bd.matched_skills)}` : 'No matched skills found in the available description.'}</p>
   <div class="actions"><a class="btn ghost" target="_blank" rel="noopener noreferrer" href="${esc(safeUrl(j.url))}">Open posting ↗</a><button class="btn ghost" data-action="tailor" data-id="${esc(j.id)}">Preview tailored resume</button></div>

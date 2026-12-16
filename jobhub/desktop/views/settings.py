@@ -6,7 +6,8 @@ Save, tracked by ``DirtyTracker`` so a refresh never overwrites edits.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFrame, QLabel, QLineEdit, QMenu, QScrollArea, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QFrame, QLabel, QLineEdit, QMenu, QPlainTextEdit, QScrollArea, QSpinBox, QVBoxLayout,
+                               QWidget)
 
 from ...config import (ASHBY_COMPANIES, GREENHOUSE_COMPANIES, LEVER_COMPANIES, PRIORITY_COMPANIES, ROLE_PRESETS,
                        WORKDAY_COMPANIES)
@@ -100,6 +101,11 @@ class SettingsView(QWidget):
                              "while the Mac is busy. ALL+ uses your full concurrency, scans twice as often, and "
                              "slows down only near the Mac's memory or CPU limits. "
                              "OFF restores your ordinary automation settings. Keep the app open; the display may sleep.")
+        self.jarvis_ignore_busy = ToggleSwitch()
+        self.jarvis_ignore_busy.setAccessibleName("Keep working when the Mac is busy")
+        jarvis_group.add_row("Keep working when the Mac is busy", self.jarvis_ignore_busy,
+                             "JARVIS searches, asks Luna, and sends even under heavy load instead of waiting "
+                             "for headroom. Your Mac may feel slower while it works.")
         groups.addWidget(jarvis_group)
         self.jarvis_group = jarvis_group
 
@@ -219,6 +225,8 @@ class SettingsView(QWidget):
         self.target_titles = TagEditor("Add a title", TITLE_SUGGESTIONS)
         self.locations = TagEditor("Add a place", PLACE_SUGGESTIONS)
         self.exclude_words = TagEditor("Add a word")
+        self.rank_higher = TagEditor("Add a word")
+        self.rank_lower = TagEditor("Add a word")
         self.remote_ok = ToggleSwitch()
         self.include_internships = ToggleSwitch()
         self.min_salary = QSpinBox()
@@ -236,11 +244,44 @@ class SettingsView(QWidget):
         search.add_row("", presets)
         search.add_row("Places", self.locations, "Add United States to count every US city as preferred.")
         search.add_row("Leave out titles with", self.exclude_words)
+        search.add_row("Rank higher titles with", self.rank_higher,
+                       "Kinds of role you want most, such as full stack. Scores also follow the kinds of work "
+                       "your resume describes.")
+        search.add_row("Rank lower titles with", self.rank_lower,
+                       "Kinds of role you would rather not do, such as mobile. They stay listed, with a lower score.")
         search.add_row("Include remote roles", self.remote_ok)
         search.add_row("Include internships", self.include_internships)
         search.add_row("Minimum salary", Stepper(self.min_salary, width=132))
         search.add_row("Professional experience", Stepper(self.years_experience, width=104))
         groups.addWidget(search)
+
+        # Rubric ---------------------------------------------------------------
+        rubric = FormGroup("Your rubric", "Rate every posting 1 to 10 the way you would. The score becomes the "
+                                          "rating × 10, so a minimum score of 60 means 6 out of 10.")
+        self.rubric_enabled = ToggleSwitch()
+        self.rubric_enabled.setAccessibleName("Score postings with your rubric")
+        self.home_area = TagEditor("Add a place")
+        self.gap_skills = TagEditor("Add a skill")
+        self.rubric_luna = ToggleSwitch()
+        self.rubric_luna.setAccessibleName("Luna reviews before JARVIS sends")
+        self.rubric_min = QSpinBox()
+        self.rubric_min.setRange(1, 10)
+        self.rubric_min.setSuffix(" / 10")
+        self.rubric_text = QPlainTextEdit()
+        self.rubric_text.setPlaceholderText("Paste your rubric here. Luna follows it, including notes on rules to skip.")
+        self.rubric_text.setMinimumHeight(150)
+        self.rubric_text.setProperty("formExpand", True)
+        rubric.add_row("Score with your rubric", self.rubric_enabled,
+                       "Blocks, kind of work, stack match, then bonuses and penalties. Graduation timing is not "
+                       "part of it.")
+        rubric.add_row("No relocation in", self.home_area, "Places that need no move. Remote US roles count too.")
+        rubric.add_row("Skills you don't have", self.gap_skills,
+                       "A posting that requires one of these lowers the stack match.")
+        rubric.add_row("Luna reviews before JARVIS sends", self.rubric_luna,
+                       "Luna reads each posting with your rubric text before JARVIS sends it.")
+        rubric.add_row("Lowest rating to send", Stepper(self.rubric_min, width=104))
+        rubric.add_row("Rubric", self.rubric_text)
+        groups.addWidget(rubric)
 
         # Resume ---------------------------------------------------------------
         resume = FormGroup("Resume")
@@ -284,12 +325,13 @@ class SettingsView(QWidget):
         groups.addStretch(1)
 
         self.tracker.watch(
-            self.jarvis_mode, self.dry_run, self.interval, self.max_apply, self.min_score, self.luna, self.email,
+            self.jarvis_mode, self.jarvis_ignore_busy, self.dry_run, self.interval, self.max_apply, self.min_score, self.luna, self.email,
             self.sheets,
             self.parallel_sends, self.parallel_prepare, self.parallel_agent_calls,
             self.show_browser, self.block_engaged, self.keychain_protection, self.workday_accounts, self.workday_send,
             self.workday_portal, self.company_cap, self.mix_families, self.prune,
-            self.target_titles, self.locations, self.exclude_words, self.remote_ok, self.include_internships,
+            self.target_titles, self.locations, self.exclude_words, self.rank_higher, self.rank_lower, self.remote_ok,
+            self.rubric_enabled, self.home_area, self.gap_skills, self.rubric_luna, self.rubric_min, self.rubric_text, self.include_internships,
             self.min_salary, self.years_experience, self.max_skills, self.greenhouse, self.lever,
             self.ashby, self.workday, self.search_terms, self.priority_companies, self.discover_boards,
         )
@@ -371,6 +413,7 @@ class SettingsView(QWidget):
             typeface = str(s.get("font", "Claude")).title()
             self.typeface.setCurrentIndex(max(0, self.typeface.findData(typeface)))
             self.jarvis_mode.setCurrentIndex(max(0, self.jarvis_mode.findData(s.get("jarvis_mode", "off"))))
+            self.jarvis_ignore_busy.setChecked(bool(s.get("jarvis_ignore_busy", False)))
             self.dry_run.setChecked(bool(s.get("dry_run", False)))
             self.interval.setValue(int(s.get("scan_interval_min", 60)))
             self.max_apply.setValue(int(s.get("max_apply_per_run", 3)))
@@ -400,6 +443,16 @@ class SettingsView(QWidget):
             self.target_titles.set_values(list(s.get("target_titles") or []))
             self.locations.set_values(list(s.get("preferred_locations") or []))
             self.exclude_words.set_values(list(s.get("exclude_title_words") or []))
+            self.rank_higher.set_values(list(s.get("rank_higher_title_words") or []))
+            self.rank_lower.set_values(list(s.get("rank_lower_title_words") or []))
+            rubric_s = s.get("rubric") or {}
+            self.rubric_enabled.setChecked(bool(rubric_s.get("enabled", False)))
+            self.home_area.set_values(list(rubric_s.get("home_area") or []))
+            self.gap_skills.set_values(list(rubric_s.get("gap_skills") or []))
+            self.rubric_luna.setChecked(bool(rubric_s.get("luna_review", False)))
+            self.rubric_min.setValue(int(rubric_s.get("luna_min", 6)))
+            if self.rubric_text.toPlainText() != (rubric_s.get("text") or ""):
+                self.rubric_text.setPlainText(rubric_s.get("text") or "")
             self.remote_ok.setChecked(bool(s.get("remote_ok", True)))
             self.include_internships.setChecked(bool(s.get("include_internships", False)))
             self.min_salary.setValue(int(s.get("min_salary", 0) or 0))
@@ -420,6 +473,7 @@ class SettingsView(QWidget):
             "appearance": self.appearance.currentData(),
             "font": self.typeface.currentData(),
             "jarvis_mode": self.jarvis_mode.currentData(),
+            "jarvis_ignore_busy": self.jarvis_ignore_busy.isChecked(),
             "dry_run": self.dry_run.isChecked(),
             "scan_interval_min": self.interval.value(),
             "max_apply_per_run": self.max_apply.value(),
@@ -446,6 +500,11 @@ class SettingsView(QWidget):
             "target_titles": self.target_titles.values(),
             "preferred_locations": self.locations.values(),
             "exclude_title_words": self.exclude_words.values(),
+            "rank_higher_title_words": self.rank_higher.values(),
+            "rank_lower_title_words": self.rank_lower.values(),
+            "rubric": {"enabled": self.rubric_enabled.isChecked(), "home_area": self.home_area.values(),
+                       "gap_skills": self.gap_skills.values(), "luna_review": self.rubric_luna.isChecked(),
+                       "luna_min": self.rubric_min.value(), "text": self.rubric_text.toPlainText()},
             "remote_ok": self.remote_ok.isChecked(),
             "include_internships": self.include_internships.isChecked(),
             "min_salary": self.min_salary.value(),

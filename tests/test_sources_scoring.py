@@ -107,7 +107,7 @@ def test_it_support_specialization_is_browsable_but_requires_an_explicit_target_
     posting = job(title='IT Systems Engineer - Tier 1', location='Los Angeles, CA')
     assert title_relevant(posting.title, settings)
     score, detail = score_job(posting, Profile(), settings)
-    assert score >= 60 and detail['title_fit'] == 30
+    assert score >= 60 and detail['title_fit'] == 15
     assert detail['auto_apply_eligible'] is False
     assert 'IT/support specialization is not in your target titles' in detail['review_reasons']
 

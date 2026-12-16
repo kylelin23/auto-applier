@@ -58,6 +58,12 @@ CREATE TABLE IF NOT EXISTS mail_seen (
 CREATE TABLE IF NOT EXISTS jarvis_holds (
   job_id TEXT PRIMARY KEY, reason TEXT, held_at REAL, until REAL, draft_updated TEXT DEFAULT ''
 );
+-- Luna's reading of a posting with the candidate's rubric (settings.rubric), kept with a hash of
+-- the posting text it read so each posting is read once (scoring.score_job uses it).
+CREATE TABLE IF NOT EXISTS rubric_reviews (
+  job_id TEXT PRIMARY KEY, hash TEXT, rating INTEGER, blocked INTEGER DEFAULT 0, summary TEXT DEFAULT '',
+  reviewed_at TEXT
+);
 -- Luna's reading of an email the rules could not settle (hashed key, stage, employer), so it is asked once.
 CREATE TABLE IF NOT EXISTS mail_luna (
   message_key TEXT PRIMARY KEY, stage TEXT, company TEXT, read_at TEXT
@@ -229,6 +235,7 @@ def init() -> None:
                       [(posted_epoch(r["posted_at"]), r["id"]) for r in rows if posted_epoch(r["posted_at"]) is not None])
         c.execute("CREATE INDEX IF NOT EXISTS idx_jobs_posted ON jobs(posted_ts)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_jobs_updated ON jobs(updated_at)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_drafts_application ON drafts(application_id)")
         # Listing columns without descriptions: deduplication, filters, and sorts
         # read this instead of walking every long description.
         c.execute("CREATE INDEX IF NOT EXISTS idx_jobs_listing ON jobs(status, score, discovered_at, id, canonical_key, "
@@ -476,6 +483,28 @@ def hold_for_jarvis(job_id: str, reason: str, seconds: float) -> bool:
                   "until=excluded.until, draft_updated=excluded.draft_updated",
                   (job_id, reason[:300], now, now + seconds, stamp))
     return before is None or before["reason"] != reason[:300]
+
+
+def save_rubric_review(job_id: str, text_hash: str, rating: int, blocked: bool, summary: str) -> None:
+    with conn() as c:
+        c.execute("INSERT INTO rubric_reviews(job_id, hash, rating, blocked, summary, reviewed_at) VALUES (?,?,?,?,?,?) "
+                  "ON CONFLICT(job_id) DO UPDATE SET hash=excluded.hash, rating=excluded.rating, "
+                  "blocked=excluded.blocked, summary=excluded.summary, reviewed_at=excluded.reviewed_at",
+                  (job_id, text_hash, int(rating), int(bool(blocked)), summary[:500], now_iso()))
+
+
+def rubric_reviews(job_ids=None) -> dict[str, dict]:
+    """Luna's rubric readings, by job id: {"hash", "rating", "blocked", "summary"}."""
+    with reader() as c:
+        if job_ids is None:
+            rows = c.execute("SELECT job_id, hash, rating, blocked, summary FROM rubric_reviews").fetchall()
+        else:
+            ids, rows = list(job_ids), []
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                rows += c.execute("SELECT job_id, hash, rating, blocked, summary FROM rubric_reviews WHERE job_id IN "
+                                  f"({','.join('?' * len(chunk))})", chunk).fetchall()
+    return {r[0]: {"hash": r[1], "rating": r[2], "blocked": bool(r[3]), "summary": r[4] or ""} for r in rows}
 
 
 def jarvis_holds(job_ids) -> dict[str, tuple[float, str]]:
@@ -1036,6 +1065,8 @@ _APPLICATION_SELECT = (
     "SELECT a.*, j.company, j.title, j.url, j.location, j.ats, j.canonical_key, j.posted_at, j.score, j.starred, "
     + ", ".join(f"{_STAGE_MAIL.format(column=column)} AS stage_mail_{column}"
                 for column in ("message_id", "sender", "subject", "received_at"))
+    + ", (SELECT d.questions FROM drafts d WHERE d.application_id = a.id ORDER BY d.id DESC LIMIT 1)"
+      " AS draft_questions"
     + " FROM applications a LEFT JOIN jobs j ON j.id = a.job_id"
 )
 
@@ -1049,7 +1080,7 @@ def list_applications(limit: int = 100) -> list[dict]:
 
 def _application_dict(row: sqlite3.Row) -> dict:
     d = dict(row)
-    for k in ("log", "screenshots", "unanswered", "questions"):
+    for k in ("log", "screenshots", "unanswered", "questions", "draft_questions"):
         try:
             d[k] = json.loads(d.get(k) or "[]")
         except (TypeError, json.JSONDecodeError):

@@ -316,10 +316,12 @@ def complete(prompt: str, settings: dict, *, timeout: int = 120) -> str:
     """Send one prompt to the connected agent and return its text reply."""
     global _calls_running
     from .governor import wait_for_headroom
+    from . import jarvis
+    pushing = jarvis.ignores_busy(settings)   # the candidate chose to work through busy spells
     with _call_slots:
         # Past the first call, wait while the computer is busy so it stays responsive.
-        wait_for_headroom(lambda: _calls_running, max_wait=300)
-        from . import jarvis
+        if not pushing:
+            wait_for_headroom(lambda: _calls_running, max_wait=300)
         active = jarvis.active(settings)
         boost = jarvis.plus(settings)
         # NEW and ALL halve the agent-process ceiling; ALL+ uses all of it.
@@ -330,7 +332,7 @@ def complete(prompt: str, settings: dict, *, timeout: int = 120) -> str:
             _calls_running += 1
         try:
             from .governor import busy
-            if active and (busy(load_per_core=jarvis.PLUS_LOAD_PER_CORE, min_free=jarvis.PLUS_MIN_FREE_MEMORY)
+            if active and not pushing and (busy(load_per_core=jarvis.PLUS_LOAD_PER_CORE, min_free=jarvis.PLUS_MIN_FREE_MEMORY)
                            if boost else busy()):
                 raise AgentError("JARVIS deferred this AI call while the computer is busy")
             return _complete(prompt, settings, timeout)

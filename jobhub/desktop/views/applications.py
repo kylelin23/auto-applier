@@ -24,7 +24,7 @@ import os
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -41,10 +41,12 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSplitter,
     QStackedWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
+from ... import sent_view
 from ...answers import needs_attention
 from ...prepare import CORRECTIONS_RE, bulk_send_candidates, refused
 from ...fortune import fortune_rank
@@ -52,8 +54,9 @@ from ...models import posted_epoch
 from ...priority import held_from_bulk_send, is_starred
 from ..delegates import RECORD_ROLE, SEARCH_ROLE, SUBTITLE_ROLE, ApplicationDelegate
 from ..editors import FlowLayout, _AutoText
-from ..format import (display_status, email_link, local_time, parse_time, plural, posted_label, pretty_log_line,
+from ..format import (display_status, email_link, local_time, parse_time, plural, posted_label,
                       priority_rank, relative_time, retryable_job_ids, salary, status_label)
+from ..theme import current_colors
 from ..widgets import (
     ChoiceButton,
     EmptyState,
@@ -156,6 +159,39 @@ def bucket(record: dict) -> str:
     if status == "applied" or record.get("submission_attempted"):
         return "sent"
     return "issues"
+
+
+class EvidenceView(QTextBrowser):
+    """What an attempt sent: screenshots, answers, and a short timeline, as themed rich text.
+
+    Colors are read when the text is built, so it is rebuilt on every theme change.
+    Links never navigate inside the panel: ``link_opened`` hands them to the view.
+    """
+
+    link_opened = Signal(QUrl)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("evidence")
+        self.setOpenLinks(False)
+        self.setOpenExternalLinks(False)
+        self.anchorClicked.connect(self.link_opened.emit)
+        self._application: dict | None = None
+
+    def show_application(self, application: dict | None, keep_scroll: bool = False) -> None:
+        self._application = application
+        bar = self.verticalScrollBar()
+        position = bar.value() if keep_scroll else 0
+        if application is None:
+            self.clear()
+            return
+        self.setHtml(sent_view.evidence_html(application, current_colors()))
+        bar.setValue(position)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange) and self._application is not None:
+            self.show_application(self._application, keep_scroll=True)
 
 
 class FilePicker(QWidget):
@@ -600,6 +636,8 @@ class ApplicationsView(QWidget):
     reopen_requested = Signal(int)
     browser_draft_requested = Signal(int, dict)
     browser_attempt_requested = Signal(int)
+    sent_page_requested = Signal(int)
+    file_requested = Signal(str)
     star_requested = Signal(str, bool)
     mark_sent_requested = Signal(str)
     hide_requested = Signal(int)
@@ -798,6 +836,11 @@ class ApplicationsView(QWidget):
         self.posting_button.clicked.connect(self._open_posting)
         self.resume_button = button("Open resume", "secondary", icon="file")
         self.resume_button.clicked.connect(self._open_resume)
+        self.view_button = button("View in browser", "secondary", icon="eye")
+        self.view_button.setToolTip("Open a page with every answer this application entered, "
+                                    "beside a screenshot of the filled form")
+        self.view_button.clicked.connect(
+            lambda: self.selected_application and self.sent_page_requested.emit(int(self.selected_application["id"])))
         self.continue_button = button("Try again", icon="applications")
         self.continue_button.clicked.connect(self._continue_application)
         self.reopen_button = button("Prepare again", icon="reset")
@@ -818,20 +861,19 @@ class ApplicationsView(QWidget):
         actions.addWidget(self.email_button)
         actions.addWidget(self.browser_button)
         actions.addWidget(self.answer_button)
+        actions.addWidget(self.view_button)
         actions.addWidget(self.posting_button)
         actions.addWidget(self.resume_button)
         actions.addStretch(1)
         detail.addLayout(actions)
 
         detail.addSpacing(4)
-        self.evidence_title = label("Activity and evidence", "groupTitle")
+        self.evidence_title = label("What was sent", "groupTitle")
         detail.addWidget(self.evidence_title)
-        self.evidence = QPlainTextEdit()
-        self.evidence.setObjectName("evidence")
-        self.evidence.setReadOnly(True)
-        self.evidence.setMinimumHeight(150)
-        self.evidence.setAccessibleName("Application status and evidence")
-        self.evidence.setPlaceholderText("Status, timing, submission evidence, and questions appear here.")
+        self.evidence = EvidenceView()
+        self.evidence.setMinimumHeight(260)
+        self.evidence.setAccessibleName("Answers, screenshots, and activity for this application")
+        self.evidence.link_opened.connect(self._open_link)
         detail.addWidget(self.evidence, 1)
 
         note_header = QHBoxLayout()
@@ -1076,8 +1118,9 @@ class ApplicationsView(QWidget):
         self.next_step.hide()
         self.questions_label.hide()
         for widget in (self.answer_button, self.posting_button, self.resume_button, self.continue_button,
-                       self.reopen_button, self.browser_button, self.email_button):
+                       self.reopen_button, self.browser_button, self.email_button, self.view_button):
             widget.hide()
+        self.evidence.show_application(None)
 
     def _set_detail_enabled(self, enabled: bool) -> None:
         for widget in (self.note, self.answer_button, self.posting_button, self.resume_button, self.continue_button, self.save_note):
@@ -1185,14 +1228,8 @@ class ApplicationsView(QWidget):
         else:
             self.questions_label.clear()
         self.questions_label.setVisible(bool(self._questions))
-        sections = []
-        if application.get("log"):
-            sections.append("Activity\n" + "\n".join(pretty_log_line(line) for line in application["log"]))
-        if application.get("screenshots"):
-            sections.append("Screenshots\n" + "\n".join(str(path) for path in application["screenshots"]))
-        if application.get("error") and self._questions:
-            sections.append("Result details\n" + str(application["error"]))
-        self.evidence.setPlainText("\n\n".join(sections) or "No activity or captured evidence is available.")
+        self.evidence.show_application(application, keep_scroll=same_selection)
+        self.view_button.setVisible(sent_view.has_view(application))
         if not (same_selection and self._note_dirty):
             self._loading_note = True
             self.note.setPlainText(str(application.get("candidate_note") or ""))
@@ -1223,6 +1260,12 @@ class ApplicationsView(QWidget):
     def _open_posting(self) -> None:
         if self.selected_application and self.selected_application.get("url"):
             self.open_requested.emit(str(self.selected_application["url"]))
+
+    def _open_link(self, url: QUrl) -> None:
+        if url.isLocalFile():
+            self.file_requested.emit(url.toLocalFile())
+        elif url.scheme() in ("http", "https"):
+            self.open_requested.emit(url.toString())
 
     def _open_resume(self) -> None:
         if self.selected_application and self.selected_application.get("resume_path"):

@@ -399,7 +399,9 @@ short ones together; `luna._autofill_batches`), and `agents.MAX_AGENT_CALLS` cap
 agent processes alive at once. `governor.py` keeps the Mac responsive: past the
 first one, a send, an agent call, or a form read waits while the one-minute load
 exceeds 0.7 per performance core or macOS reports under 20% memory free
-(`JOBHUB_GOVERNOR=0` disables it; tests set that). While automatic applications are
+(`JOBHUB_GOVERNOR=0` disables it; tests set that). With JARVIS on, the candidate's opt-in
+`jarvis_ignore_busy` (Settings → JARVIS → Keep working when the Mac is busy; `jarvis.ignores_busy`)
+skips those waits for scans, Luna calls, and sends. While automatic applications are
 on, the controller holds `caffeinate -i -w <pid>` so scans and sends continue
 overnight. The Qt thread only reads SQLite (refresh
 every 15 s) and renders via window.set_data.
@@ -410,11 +412,12 @@ every 15 s) and renders via window.set_data.
 | `jobhub/config.py` | Paths, env vars, default settings, settings validation (`validate_settings`, `merge_settings`). |
 | `jobhub/models.py` | Pydantic `Job`, `Profile`, `ApplyResult`; canonical URLs and job IDs; `posted_epoch` (posting dates to UTC seconds) and `board_of` (the public board behind a posting URL). |
 | `jobhub/db.py` | SQLite schema, dedup view (`DEDUPED_JOBS`), jobs (`posted_ts` for posting-window filters and `JOB_ORDERS` sorting; `starred`), applications (`hidden`), runs, events, settings (and the one-time `_upgrade_settings` catalog upgrade), profile, discovered `boards`. |
+| `jobhub/rubric.py` | The candidate's own posting rubric (`settings.rubric`, Settings → Your rubric; off by default): hard blocks, work category A–I, stack match (`gap_skills`), bonuses and penalties, giving a 1–10 rating; with it on, `scoring.score_job` sets the score to rating × 10 plus the resume match as a tie-break. Graduation timing is deliberately not a rule. Before an unattended send, `scheduler.rubric_review` has Luna read the posting with the rubric text (`luna.rate_posting`), once per posting text (`db.rubric_reviews`); that rating replaces the rules', and a posting under `luna_min` is not sent. |
 | `jobhub/families.py` | Role families by title (`family`) and round-robin `interleave`, for variety in automatic runs. Pure functions. |
 | `jobhub/jarvis.py` | JARVIS policy (docs/JARVIS.md): OFF/NEW/ALL/ALL+ (`all_plus`), halved concurrency for NEW and ALL, eligibility (ALL+ looks past posting age alone), `rank`, `still_listed` (ALL takes older postings only while scans still find them), `diversify` (employer cap, role families), and `set_aside` (`db.jarvis_holds`: blocked postings are skipped until their draft changes or their time runs out, never retried every cycle). |
 | `jobhub/priority.py` | Priority-company matching (`normalize_company`, `is_priority`), the effective star (`is_starred`), and the holds for bulk sends and automation. Pure functions. |
 | `jobhub/sources/` | One module per source; `import_job.py` validates and imports a single posting URL. `base.fetch_boards` reads configured boards plus the scan's discovered boards (quietly, reporting `board_results`). Greenhouse reads the light listing and fetches descriptions only for undescribed matches. `workday.py` reads public Workday boards (`tenant.wdN/site`, Workday's job-search JSON), US postings only when the board offers that filter, descriptions for matching titles only; discovered Workday boards are read `DISCOVERED_WORKDAY_PER_SCAN` at a time. |
-| `jobhub/scoring.py` | Deterministic, explainable 0–100 match score and auto-apply eligibility. Settings that affect it are listed in `controller.SCORING_KEYS`. |
+| `jobhub/scoring.py` | Deterministic, explainable 0–100 match score and auto-apply eligibility. Resume-based: `skills_fit` weighs each skill by how often the resume's roles and projects use it (the skills section itself does not count; `skill_terms` matches spellings such as Lambda/AWS Lambda, Node/Node.js), and `role_fit` compares the title's kind of role (`ROLE_TYPES`: full-stack, mobile, data, quant…) with the kinds of work the resume describes, plus `rank_higher_title_words` / `rank_lower_title_words` (−10). Settings that affect it are listed in `controller.SCORING_KEYS`. |
 | `jobhub/scheduler.py` | `scan_once` (with a rotating slice of discovered boards, `DISCOVERED_BOARDS_PER_SCAN`), `rescore`, `apply_one`, `auto_apply_batch`, shared `STATE`. |
 | `jobhub/apply/engine.py`, `adapters.py` | Browser form filling per ATS, confirmation detection, screenshots. |
 | `jobhub/apply/workday.py` | `WorkdayEngine`: Workday's sign-in-gated wizard by `data-automation-id`: account creation and sign-in from the vault, step filling, and (with `workday.send`) Save and Continue and Submit (rule 14). |

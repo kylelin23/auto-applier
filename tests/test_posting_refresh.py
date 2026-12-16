@@ -153,7 +153,7 @@ def test_automatic_run_skips_a_closed_posting_without_using_its_budget(monkeypat
     monkeypatch.setattr(scheduler, "rescore", lambda: None)
     monkeypatch.setattr(scheduler, "preflight_job", lambda *args: Readiness("ready"))
     monkeypatch.setattr(scheduler, "resume_for_job", lambda *args: str(resume))
-    monkeypatch.setattr(scheduler, "snapshot_resume_for_application", lambda path, app_id: path)
+    monkeypatch.setattr(scheduler, "snapshot_resume_for_application", lambda path, app_id, **_: path)
     sent = []
     monkeypatch.setattr(scheduler, "apply_to_job", lambda job, *args, **kwargs: sent.append(job.company) or
                         __import__("jobhub.models", fromlist=["ApplyResult"]).ApplyResult(status="needs_human",

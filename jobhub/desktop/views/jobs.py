@@ -521,12 +521,24 @@ class JobsView(QWidget):
     def _score_tooltip(job: Any) -> str:
         detail = job.score_json or {}
         names = (
-            ("title_fit", "Title fit"), ("skills_fit", "Skills"),
+            ("title_fit", "Title fit"), ("skills_fit", "Resume skills"), ("role_fit", "Role type"),
             ("seniority", "Experience"), ("location", "Location"),
             ("salary", "Salary"), ("freshness", "Freshness"),
             ("ease", "Application support"),
         )
         lines = [f"Match score: {job.score:.0f} / 100"]
+        rated = detail.get("rubric")
+        if isinstance(rated, dict) and rated.get("rating"):
+            by = "Luna" if rated.get("source") == "luna" else "rules"
+            lines.append(f"Your rubric: {rated['rating']}/10 ({by}) · {rated.get('category_name', '')}"
+                         f" · stack {rated.get('stack', '?')}")
+            if rated.get("luna_summary"):
+                lines.append(f"Luna: {rated['luna_summary']}")
+            if rated.get("block_reasons"):
+                lines.append("Blocked: " + "; ".join(rated["block_reasons"]))
+            changes = [f"{reason} {value:+d}" for reason, value in rated.get("modifiers") or [] if value]
+            if changes:
+                lines.append(" · ".join(changes))
         lines.extend(f"{label_}: {detail[key]:g}" for key, label_ in names
                      if isinstance(detail.get(key), (int, float)))
         if detail.get("review_reasons"):

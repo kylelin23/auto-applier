@@ -299,3 +299,14 @@ def test_phone_country_code_requires_matching_saved_number_and_country():
     assert pick_option(q.options, "+1 US") == "+1 US - United States"
     candidate.phone = "+44 20 7946 0958"
     assert rule_answer(q, candidate, {}, None) is None
+
+
+def test_website_questions_never_get_the_github_link():
+    from jobhub.luna import website_question
+    profile = Profile(github="https://github.com/ada-example")
+    for label in ("Website", "Portfolio URL", "Other website", "Personal site"):
+        assert rule_answer(Q(label, "text"), profile, {}, None) is None, label
+        assert website_question(label)
+    for label in ("GitHub URL", "Link to your Github profile", "GitHub or portfolio"):
+        assert rule_answer(Q(label, "text"), profile, {}, None).value == "https://github.com/ada-example"
+        assert not website_question(label)

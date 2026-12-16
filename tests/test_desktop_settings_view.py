@@ -138,6 +138,12 @@ def test_jarvis_modes_round_trip_and_mark_settings_dirty(app):
     view.jarvis_mode.setCurrentIndex(0)
     assert view.dirty
 
+    view.set_settings(merge_settings(DEFAULT_SETTINGS, {"jarvis_ignore_busy": True}))
+    assert view.jarvis_ignore_busy.isChecked()
+    view.jarvis_ignore_busy.setChecked(False)
+    view._save()
+    assert validate_settings(merge_settings(DEFAULT_SETTINGS, emitted[-1]))["jarvis_ignore_busy"] is False
+
 
 def test_saving_settings_never_puts_back_an_old_resume_choice():
     """The Resume bank can switch to sending bank resumes while Settings still shows the old

@@ -37,7 +37,7 @@ COMPANIES = [
     ("Example", "Data Engineer", "Remote", 128_000, 150_000, 77),
     ("Vantage", "Security Engineer", "Washington, DC", 150_000, 190_000, 35),
 ]
-PAGES = ("dashboard", "jobs", "applications", "applications-compact", "tracker", "profile", "resume-bank", "builder", "settings", "apply", "setup")
+PAGES = ("dashboard", "jobs", "applications", "applications-compact", "applications-sent", "tracker", "profile", "resume-bank", "builder", "settings", "apply", "setup")
 # README image names written by --docs.
 DOC_NAMES = {
     "dashboard-light.png": "starployment-overview-light.png",
@@ -163,11 +163,34 @@ def seed(db, config) -> None:
                 finished = (now - timedelta(minutes=2)).isoformat(timespec="seconds")
             log = [f"{started} Opened {by_company[company].url}", f"{started} Filled 14 fields from saved facts",
                    f"{finished} Result: {status}"]
+            if company == "Bluebird":   # a sent application in the engine's own log format
+                log = ["09:36:02 [greenhouse] open https://example.test/bluebird/jobs/1",
+                       "09:36:05 Pass 1: 5 fields to consider",
+                       *(f"09:36:{10 + i:02d} Filled {kind}: {label} ({source})" for i, (kind, label, source) in enumerate(
+                           [("text", "First Name", "rule"), ("text", "Email", "rule"), ("file", "Resume/CV", "rule"),
+                            ("combobox", "Are you authorized to work in the United States?", "user"),
+                            ("textarea", "Why Bluebird?", "user")])),
+                       "09:36:30 Submitting application once",
+                       "09:36:33 Result: applied: Application submitted. A new confirmation was detected on the page."]
             con.execute(
                 "INSERT INTO applications(job_id,status,method,started_at,finished_at,log,unanswered,error,"
                 "candidate_note,submission_attempted,resume_path) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (by_company[company].id, status, "engine", started, finished, json.dumps(log),
                  json.dumps(unanswered), error, note, attempted, str(config.TAILORED / "resume.pdf")))
+            if company == "Bluebird":
+                app_id = con.execute("SELECT max(id) FROM applications").fetchone()[0]
+                sent = [{"label": "First Name", "kind": "text", "answer": "Avery", "source": "profile", "required": True},
+                        {"label": "Email", "kind": "text", "answer": "avery@example.test", "source": "profile",
+                         "required": True},
+                        {"label": "Resume/CV", "kind": "file", "answer": "", "source": "file", "required": True},
+                        {"label": "Are you authorized to work in the United States?", "kind": "select", "answer": "Yes",
+                         "options": ["Yes", "No"], "source": "saved", "required": True},
+                        {"label": "Why Bluebird?", "kind": "textarea", "source": "you", "required": False,
+                         "answer": "I like building tools people use every day, and your platform team ships fast."},
+                        {"label": "Cover Letter", "kind": "file", "answer": "", "source": "none", "required": False}]
+                con.execute("INSERT INTO drafts(job_id,status,questions,application_id,created_at,updated_at) "
+                            "VALUES (?,?,?,?,?,?)", (by_company[company].id, "sent", json.dumps(sent), app_id,
+                                                     started, finished))
     # Submitted applications at different hiring stages, for the Tracker.
     tracked = [("Harbor Analytics", "interview", 2), ("Lumen Health", "assessment", 4), ("Tidewater", "rejected", 9),
                ("Granite Cloud", "applied", 1), ("Orchard", "offer", 12), ("Arcadia Robotics", "applied", 3)]
@@ -272,7 +295,8 @@ def main() -> int:
         controller.refresh(include_account=True)
         window.resize(width, height)
         window.show()
-        shots = (("dashboard", 0), ("jobs", 1), ("applications", 2), ("applications-compact", 2), ("tracker", 3), ("profile", 4),
+        shots = (("dashboard", 0), ("jobs", 1), ("applications", 2), ("applications-compact", 2),
+                 ("applications-sent", 2), ("tracker", 3), ("profile", 4),
                  ("resume-bank", 4), ("builder", 4), ("settings", 5))
         for page, index in shots:
             if page not in pages:
@@ -283,6 +307,10 @@ def main() -> int:
             if page in ("applications", "applications-compact"):
                 window.apps.view.choose("compact" if page == "applications-compact" else "comfortable")
                 window.apps.list.setCurrentRow(0)
+            if page == "applications-sent":
+                window.apps.view.choose("comfortable")
+                window.apps.select_application_id(next(
+                    r["id"] for r in window.apps.applications if r.get("company") == "Bluebird"))
             if page == "profile":
                 window.profile.show_tab("details")
             if page == "resume-bank":

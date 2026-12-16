@@ -598,6 +598,10 @@ def _standing_answer(q: Q, label: str, answers: dict, confirmed: list, profile: 
         return saved("non_compete")
     if matches(r"clearance") and matches(r"\b(?:have|hold|possess|currently|active|current)\b"):
         return saved("security_clearance")
+    # "Are you currently authorized to work for all employers…" is a work-authorization question,
+    # not one about past employers: the employer rules below must never answer it.
+    if matches(r"authori[sz]|eligib|legally|permit\b|\bvisa\b|sponsor|right to work"):
+        return None
     if matches(r"previously (?:been )?(?:worked|employed)|former (?:employee|worker)|worked (?:here|for us|for (?:this|the) "
                r"company)|ever (?:been )?(?:worked|employed) (?:for|by|at|with)|(?:have|had) you (?:ever )?worked (?:for|at)|"
                r"prior (?:employee|employment with)|(?:currently|presently) (?:employed by|work(?:ing)? (?:for|at))|"
@@ -840,7 +844,8 @@ def rule_answer(q: Q, profile: Profile, settings: dict, job: Job | None) -> Answ
                r"\bx\s+(?:profile|url)\b"):
         return None
     if matches(r"portfolio|website|personal site|url|link to your") and q.kind == "text":
-        return value(profile.website or profile.github)
+        # Only the candidate's own website; GitHub goes only where GitHub is asked for.
+        return value(profile.website) if profile.website.strip() else None
     if matches(r"\b(?:prefer(?:red|ence)?|desired|target)\b.*\b(?:city|state|country|location|region)\b"):
         return None
     if matches(r"\bcity\b.*(?:\bstate\b|\bprovince\b|\bregion\b)|"
